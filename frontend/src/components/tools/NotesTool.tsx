@@ -34,7 +34,22 @@ function escapeHtml(text: string) {
 }
 
 function sanitize(html: string) {
-  return DOMPurify.sanitize(html, { ADD_ATTR: ['data-note-img'] })
+  // 粘贴来的 color / font 是给浅色底用的，留在深色底上会看不清。颜色只跟主题。
+  return DOMPurify.sanitize(html, {
+    ADD_ATTR: ['data-note-img'],
+    FORBID_TAGS: ['font'],
+    FORBID_ATTR: ['style', 'color', 'class', 'face', 'size', 'bgcolor'],
+  })
+}
+
+function clipboardText(data: DataTransfer) {
+  const text = data.getData('text/plain')
+  if (text) return text
+  const html = data.getData('text/html')
+  if (!html) return ''
+  const root = document.createElement('div')
+  root.innerHTML = html
+  return root.innerText.replace(/\u00a0/g, ' ')
 }
 
 function toEditorHtml(note: Note) {
@@ -787,7 +802,14 @@ function NoteEditor(props: { note: Note; autoFocus: boolean; onChange: (html: st
       void place(el, range, file)
       return
     }
-    if (event.clipboardData.getData('text/plain') || event.clipboardData.getData('text/html')) return
+    const text = clipboardText(event.clipboardData)
+    if (text) {
+      event.preventDefault()
+      el.focus()
+      document.execCommand('insertText', false, text)
+      sync()
+      return
+    }
     event.preventDefault()
     void (async () => {
       try {
@@ -831,7 +853,7 @@ function NoteEditor(props: { note: Note; autoFocus: boolean; onChange: (html: st
             role="textbox"
             aria-multiline="true"
             suppressContentEditableWarning
-            className="min-h-full w-full cursor-text bg-transparent pt-0 pr-2.5 pb-2 pl-2 text-sm leading-[22px] break-words whitespace-pre-wrap text-foreground outline-none [&_img]:my-2 [&_img]:block [&_img]:max-w-full [&_img]:cursor-zoom-in [&_img]:rounded-md [&>:first-child>img]:mt-0 [&_img:first-child]:mt-0"
+            className="note-body min-h-full w-full cursor-text bg-transparent pt-0 pr-2.5 pb-2 pl-2 text-sm leading-[22px] break-words whitespace-pre-wrap text-foreground outline-none [&_img]:my-2 [&_img]:block [&_img]:max-w-full [&_img]:cursor-zoom-in [&_img]:rounded-md [&>:first-child>img]:mt-0 [&_img:first-child]:mt-0"
             onInput={sync}
             onPaste={onPaste}
             onKeyDown={(event) => {

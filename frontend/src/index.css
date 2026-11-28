@@ -331,6 +331,12 @@
   cursor: all-scroll !important;
 }
 
+/* 笔记正文只跟主题前景色。粘贴留下的 color 是给浅色底的，不能盖过来。 */
+.note-body,
+.note-body * {
+  color: var(--foreground) !important;
+}
+
 /* 编辑区的 Markdown 预览 */
 .markdown-body {
   user-select: text;
