@@ -690,7 +690,7 @@ export function TabBar() {
                     重新连接
                   </ContextMenuItem>
                 ) : null}
-                {!split && !sessionSplit[t.id] && (
+                {t.id === activeTabId && !sessionSplit[t.id] && (
                   <>
                     <ContextMenuSeparator />
                     <ContextMenuItem onClick={() => splitSessionView(t.id, termViewId(t.id), 'right')}>

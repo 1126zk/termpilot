@@ -7,7 +7,7 @@ import {
   ContextMenuTrigger
 } from '@/components/ui/context-menu'
 import { Button } from '@/components/ui/button'
-import { useAppStore } from '../stores/useAppStore'
+import { termViewId, useAppStore } from '../stores/useAppStore'
 import { captureTerminalView, type CaptureDone } from '../terminal/captureView'
 import { normalizeTerminalCopy, terminalPool } from '../terminal/TerminalPool'
 import { CaptureDialog } from './CaptureDialog'
@@ -20,6 +20,11 @@ export function TerminalView(props: { termId: string; active: boolean }) {
   const ref = useRef<HTMLDivElement>(null)
   const setNotice = useAppStore((s) => s.setNotice)
   const reconnectTab = useAppStore((s) => s.reconnectTab)
+  const splitSessionView = useAppStore((s) => s.splitSessionView)
+  const canSplit = useAppStore((s) => {
+    if (s.split || s.sideTerms.some((item) => item.id === props.termId)) return false
+    return s.activeTabId === props.termId && !s.sessionSplit[props.termId]
+  })
   const status = useAppStore((s) => s.termState[props.termId]?.status)
   const disconnected = status === 'disconnected' || status === 'error'
   const [selection, setSelection] = useState<{ text: string; startLine: number; endLine: number } | null>(null)
@@ -165,7 +170,12 @@ export function TerminalView(props: { termId: string; active: boolean }) {
           <ContextMenuItem disabled={!selection} onClick={shoot}>
             截取选区
           </ContextMenuItem>
-          <ContextMenuItem onClick={() => reconnectTab(props.termId, true)}>重新打开终端</ContextMenuItem>
+          {canSplit && (
+            <ContextMenuItem onClick={() => splitSessionView(props.termId, termViewId(props.termId), 'right')}>
+              分栏
+            </ContextMenuItem>
+          )}
+          <ContextMenuItem onClick={() => reconnectTab(props.termId, true)}>重开终端</ContextMenuItem>
           <ContextMenuItem onClick={() => void paste()}>
             粘贴
             <ContextMenuShortcut>{window.api.platform === 'darwin' ? '⌘V' : 'Ctrl+V'}</ContextMenuShortcut>

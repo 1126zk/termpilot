@@ -646,18 +646,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   applyMcpSplit: (kind, termId) => {
+    if (kind !== 'window' && kind !== 'inside') return { error: '不认识的分栏' }
     const state = get()
     if (!state.tabs.some((tab) => tab.id === termId)) return { error: '没有这扇终端' }
-    if (kind === 'window') {
-      if (state.split) return { error: '窗口已经分栏' }
-      if (Object.keys(state.sessionSplit).length > 0) return { error: '已有标签内分栏' }
-      if (state.tabs.length < 2) return { error: '至少要两扇标签才能分到右栏' }
-      state.splitTab(termId, 'right')
-      if (!get().split) return { error: '没能分到右栏' }
-      return {}
-    }
-    if (state.split) return { error: '窗口已经分栏' }
+    if (state.activeTabId !== termId) return { error: '只能分当前正在看的标签' }
     if (state.sessionSplit[termId]) return { error: '这扇标签已经分栏' }
+    if (state.split) set({ split: null })
     state.splitSessionView(termId, termViewId(termId), 'right')
     const pane = get().sessionSplit[termId]
     if (!pane) return { error: '没能在标签内分栏' }
@@ -971,6 +965,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     const keepSplit = !!get().sessionSplit[tabId]
     set({
       ...withTabs(get, get().tabs, tabId),
+      // 窗口分栏会把没在看的标签也排进左右两栏。点一个标签就只看它，分栏留在这个标签自己里面。
+      split: null,
       ...(keepSplit ? {} : { editorKeyByTerm: withoutKey(get().editorKeyByTerm, tabId) }),
       hostsOpen: false,
       toolsOpen: false,
@@ -1044,7 +1040,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   splitSessionView: (parentId, viewId, dir) => {
-    if (get().split || get().sessionSplit[parentId]) return
+    if (get().activeTabId !== parentId || get().sessionSplit[parentId]) return
+    if (get().split) set({ split: null })
     const tab = get().tabs.find((item) => item.id === parentId)
     if (!tab) return
     const primaryTerm = termViewId(parentId)

@@ -202,12 +202,12 @@ var TOOLS = []ToolDef{
 	},
 	{
 		Name:        "term_split",
-		Description: "把这扇终端分到窗口右栏。至少要有两扇标签。窗口已经分栏，或任一标签内已分栏时会失败。",
+		Description: "在当前正在看的这扇终端标签里分到右栏，并新开一扇终端，返回新终端的编号。不是当前标签，或这扇标签已经分栏时会失败。",
 		Input:       []FieldSpec{termIDField},
 	},
 	{
 		Name:        "term_split_inside",
-		Description: "在这扇终端的标签内再分到右栏，并新开一扇终端，返回新终端的编号。窗口已经分栏，或这扇标签已经内部分栏时会失败。",
+		Description: "在当前正在看的这扇终端标签里分到右栏，并新开一扇终端，返回新终端的编号。不是当前标签，或这扇标签已经分栏时会失败。",
 		Input:       []FieldSpec{termIDField},
 	},
 	{
