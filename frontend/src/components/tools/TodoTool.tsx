@@ -13,7 +13,7 @@ interface TodoItem {
 }
 
 function oneLine(text: string) {
-  return text.replace(/\s*\n+\s*/g, ' ').trim()
+  return text.replace(/\s*\n+\s*/g, ' ')
 }
 
 function readItems(): TodoItem[] {
@@ -24,7 +24,7 @@ function readItems(): TodoItem[] {
     if (!Array.isArray(parsed)) return []
     return parsed.filter((item) => item && typeof item.id === 'string' && typeof item.text === 'string').map((item) => ({
       id: item.id,
-      text: oneLine(item.text),
+      text: oneLine(item.text).trim(),
       done: Boolean(item.done)
     }))
   } catch {
@@ -64,7 +64,7 @@ function TodoText(props: { text: string; done: boolean; onCommit: (value: string
           return
         }
         setEditing(false)
-        const next = oneLine(event.currentTarget.value)
+        const next = oneLine(event.currentTarget.value).trim()
         if (!next || next === props.text) return
         props.onCommit(next)
       }}
@@ -91,7 +91,7 @@ export function TodoTool() {
   }, [items])
 
   const add = () => {
-    const text = oneLine(draft)
+    const text = oneLine(draft).trim()
     if (!text) return
     setItems((current) => [...current, { id: crypto.randomUUID(), text, done: false }])
     setDraft('')
@@ -109,7 +109,7 @@ export function TodoTool() {
         }}
       >
         <Input value={draft} placeholder="添加待办" className="h-8" onChange={(event) => setDraft(oneLine(event.target.value))} />
-        <Button type="submit" size="sm" className="h-8 gap-1.5" disabled={!oneLine(draft)}>
+        <Button type="submit" size="sm" className="h-8 gap-1.5" disabled={!oneLine(draft).trim()}>
           <Plus className="size-3.5" />
           添加
         </Button>
