@@ -8,6 +8,7 @@ import {
   Eye,
   EyeOff,
   Globe,
+  Bookmark,
   KeyRound,
   Lock,
   Plus,
@@ -55,6 +56,10 @@ interface JumpDraft {
   secretReady: boolean
   useKey: boolean
   showSecret: boolean
+  /** 这一格改成从已有主机里选。只活在表单里，不入库。 */
+  pickHost: boolean
+  /** 下拉当前选中的主机。自己改过字段后清空，避免名字和内容对不上。 */
+  sourceId: string
 }
 
 const newJumpDraft = (id: number): JumpDraft => ({
@@ -65,7 +70,9 @@ const newJumpDraft = (id: number): JumpDraft => ({
   secret: '',
   secretReady: true,
   useKey: false,
-  showSecret: false
+  showSecret: false,
+  pickHost: false,
+  sourceId: ''
 })
 
 const emptyRule = (): ForwardDraft => ({
@@ -91,9 +98,11 @@ export function SessionFormPanel(props: { frozen?: EditingState }) {
   const setEditing = useAppStore((s) => s.setEditing)
   const loadSessions = useAppStore((s) => s.loadSessions)
   const openSessionTab = useAppStore((s) => s.openSessionTab)
+  const sessions = useAppStore((s) => s.sessions)
 
   const creating = editing?.action !== 'edit'
   const session = editing?.action === 'edit' ? editing.session : null
+  const hostChoices = sessions.filter((item) => item.id !== session?.id)
 
   const [form, setForm] = useState(empty())
   const [forwards, setForwards] = useState<ForwardDraft[]>([])
@@ -137,7 +146,9 @@ export function SessionFormPanel(props: { frozen?: EditingState }) {
         secret: '',
         secretReady: false,
         useKey: Boolean(hop.useKey),
-        showSecret: false
+        showSecret: false,
+        pickHost: false,
+        sourceId: ''
       }))
       setJumps(drafts)
       const jumpIds = drafts.map((jump) => jump.id)
@@ -207,6 +218,29 @@ export function SessionFormPanel(props: { frozen?: EditingState }) {
     dirty.current = true
     const id = nextJumpID.current++
     setJumps((list) => [...list, newJumpDraft(id)])
+  }
+
+  const fillJumpFromSession = async (jumpId: number, sessionId: string) => {
+    const picked = sessions.find((item) => item.id === sessionId)
+    if (!picked || picked.id === session?.id) return
+    let secret = ''
+    if (!picked.useKey && picked.hasSecret) {
+      try {
+        secret = (await window.api.sessions.revealSecret(picked.id)) ?? ''
+      } catch {
+        secret = ''
+      }
+    }
+    setJump(jumpId, {
+      host: picked.host,
+      port: String(picked.port || 22),
+      username: picked.username,
+      secret,
+      secretReady: true,
+      useKey: Boolean(picked.useKey),
+      showSecret: false,
+      sourceId: picked.id
+    })
   }
 
   const moveJump = (id: number, offset: -1 | 1) => {
@@ -484,30 +518,36 @@ export function SessionFormPanel(props: { frozen?: EditingState }) {
                 </div>
 
                 <div className="grid grid-cols-[1fr_5rem] gap-2">
-                  <IconInput
-                    icon={<Globe />}
-                    value={jump.host}
-                    placeholder="跳板主机"
-                    onChange={(e) => setJump(jump.id, { host: e.target.value })}
+                  <JumpHostField
+                    host={jump.host}
+                    pick={jump.pickHost && hostChoices.length > 0}
+                    sourceId={jump.sourceId}
+                    choices={hostChoices}
+                    onHost={(host) => setJump(jump.id, { host, sourceId: '' })}
+                    onToggle={() => setJump(jump.id, { pickHost: !jump.pickHost })}
+                    onPick={(id) => void fillJumpFromSession(jump.id, id)}
                   />
                   <Input
                     className="h-10"
                     inputMode="numeric"
                     placeholder="22"
                     value={jump.port}
-                    onChange={(e) => setJump(jump.id, { port: e.target.value.replace(/\D/g, '') })}
+                    disabled={jump.pickHost && hostChoices.length > 0}
+                    onChange={(e) => setJump(jump.id, { port: e.target.value.replace(/\D/g, ''), sourceId: '' })}
                   />
                 </div>
                 <IconInput
                   icon={<User />}
                   value={jump.username}
                   placeholder="跳板用户名"
-                  onChange={(e) => setJump(jump.id, { username: e.target.value })}
+                  disabled={jump.pickHost && hostChoices.length > 0}
+                  onChange={(e) => setJump(jump.id, { username: e.target.value, sourceId: '' })}
                 />
                 <SecretField
                   value={jump.secret}
                   useKey={jump.useKey}
                   revealed={jump.showSecret && !!liveEditing}
+                  locked={jump.pickHost && hostChoices.length > 0}
                   onChange={(value) => setJump(jump.id, { secret: value, secretReady: true })}
                   onToggleReveal={() => setJump(jump.id, { showSecret: !jump.showSecret }, false)}
                   onToggleKey={() => setJump(jump.id, { useKey: !jump.useKey })}
@@ -540,11 +580,67 @@ export function SessionFormPanel(props: { frozen?: EditingState }) {
   )
 }
 
+/** 跳板主机：默认自己填。右边的开关打开后，这一格换成已有主机的下拉。 */
+function JumpHostField(props: {
+  host: string
+  pick: boolean
+  sourceId: string
+  choices: SessionConfig[]
+  onHost: (host: string) => void
+  onToggle: () => void
+  onPick: (id: string) => void
+}) {
+  const showToggle = props.choices.length > 0
+  const selected = props.choices.some((item) => item.id === props.sourceId) ? props.sourceId : undefined
+  return (
+    <div className="relative">
+      <span className="pointer-events-none absolute top-1/2 left-2.5 z-10 -translate-y-1/2 text-muted-foreground [&_svg]:size-4">
+        <Globe />
+      </span>
+      {props.pick ? (
+        <Select value={selected} onValueChange={props.onPick}>
+          <SelectTrigger className="h-10 w-full pr-9 pl-8 data-[size=default]:h-10 [&>svg]:hidden">
+            <SelectValue placeholder="跳板主机" />
+          </SelectTrigger>
+          <SelectContent align="start" nativeScroll className="max-h-60 w-(--radix-select-trigger-width)">
+            {props.choices.map((item) => (
+              <SelectItem key={item.id} value={item.id}>
+                {item.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      ) : (
+        <Input
+          className={cn('h-10 pl-8', showToggle && 'pr-9')}
+          value={props.host}
+          placeholder="跳板主机"
+          onChange={(event) => props.onHost(event.target.value)}
+        />
+      )}
+      {showToggle && (
+        <button
+          type="button"
+          title={props.pick ? '自己填写' : '选择已有主机'}
+          className={cn(
+            'absolute top-1/2 right-1.5 z-10 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-muted-foreground/10 hover:text-foreground',
+            props.pick && 'text-primary hover:text-primary'
+          )}
+          onClick={props.onToggle}
+        >
+          <Bookmark className="size-4" />
+        </button>
+      )}
+    </div>
+  )
+}
+
 /** 密码行：默认圆点，可复制、可显示，也可改用本机密钥。主机和跳板共用。 */
 function SecretField(props: {
   value: string
   useKey: boolean
   revealed: boolean
+  locked?: boolean
   onChange: (value: string) => void
   onToggleReveal: () => void
   onToggleKey: () => void
@@ -560,14 +656,14 @@ function SecretField(props: {
         type={props.revealed ? 'text' : 'password'}
         value={props.useKey ? '' : props.value}
         placeholder="密码"
-        disabled={props.useKey}
+        disabled={props.useKey || props.locked}
         onChange={(event) => props.onChange(event.target.value)}
       />
       {!props.useKey && (
         <button
           type="button"
           title="复制密码"
-          disabled={!props.value}
+          disabled={!props.value || props.locked}
           className="absolute top-1/2 right-14.5 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-muted-foreground/10 hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
           onClick={() => {
             if (!props.value) return
@@ -584,7 +680,8 @@ function SecretField(props: {
         <button
           type="button"
           title={props.revealed ? '隐藏密码' : '显示密码'}
-          className="absolute top-1/2 right-8 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-muted-foreground/10 hover:text-foreground"
+          disabled={props.locked}
+          className="absolute top-1/2 right-8 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-muted-foreground/10 hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
           onClick={props.onToggleReveal}
         >
           {props.revealed ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
@@ -593,8 +690,9 @@ function SecretField(props: {
       <button
         type="button"
         title={props.useKey ? '改用密码' : '用密钥登录'}
+        disabled={props.locked}
         className={cn(
-          'absolute top-1/2 right-1.5 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-muted-foreground/10 hover:text-foreground',
+          'absolute top-1/2 right-1.5 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-muted-foreground/10 hover:text-foreground disabled:pointer-events-none disabled:opacity-40',
           props.useKey && 'text-primary hover:text-primary'
         )}
         onClick={props.onToggleKey}

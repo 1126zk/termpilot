@@ -204,6 +204,18 @@
   background-clip: padding-box;
 }
 
+/* Radix 打开下拉时会注入一条把 viewport 滚动条藏掉、改用上下箭头的样式。
+   选择器必须比那条更具体，这条滚动条才露得出来。 */
+[data-radix-select-viewport].select-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklch, var(--primary) 40%, transparent) transparent;
+}
+[data-radix-select-viewport].select-scrollbar::-webkit-scrollbar {
+  display: block;
+  width: 8px;
+  height: 8px;
+}
+
 /* 标签条自己用左右箭头滚动，不露出上面那条全局滚动条。写在层外，才能压过 * 的 scrollbar-width。 */
 .strip-scroll,
 .tools-scroll {
