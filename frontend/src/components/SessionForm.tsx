@@ -51,8 +51,10 @@ interface JumpDraft {
   port: string
   username: string
   secret: string
-  hasSecret?: boolean
+  /** 已从库里填过密码。之后空字符串表示清除，否则空着表示先不动已存的密码。 */
+  secretReady: boolean
   showSecret: boolean
+  copied: boolean
 }
 
 const newJumpDraft = (id: number): JumpDraft => ({
@@ -61,7 +63,9 @@ const newJumpDraft = (id: number): JumpDraft => ({
   port: '22',
   username: '',
   secret: '',
-  showSecret: false
+  secretReady: true,
+  showSecret: false,
+  copied: false
 })
 
 const emptyRule = (): ForwardDraft => ({
@@ -125,21 +129,39 @@ export function SessionFormPanel(props: { frozen?: EditingState }) {
         secret: '',
         useKey: Boolean(s.useKey)
       })
-      setJumps(
-        (s.jumps ?? []).map((hop) => ({
-          id: nextJumpID.current++,
-          host: hop.host,
-          port: String(hop.port),
-          username: hop.username,
-          secret: '',
-          hasSecret: hop.hasSecret,
-          showSecret: false
-        }))
-      )
-      // 编辑时把已存的密码填进密码框，可查看可复制。回填不标脏，不会触发自动保存
+      const hops = s.jumps ?? []
+      const drafts = hops.map((hop) => ({
+        id: nextJumpID.current++,
+        host: hop.host,
+        port: String(hop.port),
+        username: hop.username,
+        secret: '',
+        secretReady: false,
+        showSecret: false,
+        copied: false
+      }))
+      setJumps(drafts)
+      const jumpIds = drafts.map((jump) => jump.id)
+      const hadSecret = hops.map((hop) => Boolean(hop.hasSecret))
+      // 编辑时把已存的密码填进密码框。回填不标脏，不会触发自动保存
       void window.api.sessions
         .revealSecret(s.id)
         .then((secret) => setForm((f) => ({ ...f, secret: secret ?? '' })))
+        .catch(() => undefined)
+      void window.api.sessions
+        .revealJumpSecrets(s.id)
+        .then((secrets) => {
+          const values = secrets ?? []
+          setJumps((list) =>
+            list.map((jump) => {
+              const index = jumpIds.indexOf(jump.id)
+              if (index < 0 || jump.secret) return jump
+              const value = values[index] ?? ''
+              if (!value && hadSecret[index]) return jump
+              return { ...jump, secret: value, secretReady: true }
+            })
+          )
+        })
         .catch(() => undefined)
       setForwards(
         (s.forwards ?? []).map((rule) => ({
@@ -160,7 +182,7 @@ export function SessionFormPanel(props: { frozen?: EditingState }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editKey])
 
-  // 点过显示之后，主机信息一收起就藏回去。表单在收起动画里还挂着，不能留着明文
+  // 点过显示之后，密码一收起就藏回去。表单在收起动画里还挂着，不能留着明文
   useEffect(() => {
     if (liveEditing) return
     setShowSecret(false)
@@ -227,7 +249,12 @@ export function SessionFormPanel(props: { frozen?: EditingState }) {
       if (!host && !username && !draft.secret) continue
       const port = validPort(draft.port)
       if (!host || !username || port == null) return null
-      collected.push({ host, port, username, secret: draft.secret || undefined })
+      collected.push({
+        host,
+        port,
+        username,
+        secret: draft.secretReady ? draft.secret : draft.secret || undefined
+      })
     }
     return collected
   }
@@ -526,12 +553,28 @@ export function SessionFormPanel(props: { frozen?: EditingState }) {
                     <Lock />
                   </span>
                   <Input
-                    className="h-10 pr-9 pl-8"
+                    className="h-10 pr-16 pl-8"
                     type={jump.showSecret && liveEditing ? 'text' : 'password'}
                     value={jump.secret}
-                    placeholder={jump.hasSecret ? '留空则不修改' : '跳板密码'}
-                    onChange={(e) => setJump(jump.id, { secret: e.target.value })}
+                    placeholder="密码"
+                    onChange={(e) => setJump(jump.id, { secret: e.target.value, secretReady: true })}
                   />
+                  <button
+                    type="button"
+                    title="复制密码"
+                    disabled={!jump.secret}
+                    className="absolute top-1/2 right-8 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-muted-foreground/10 hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+                    onClick={() => {
+                      const text = jump.secret
+                      if (!text) return
+                      void navigator.clipboard.writeText(text).then(() => {
+                        setJump(jump.id, { copied: true }, false)
+                        window.setTimeout(() => setJump(jump.id, { copied: false }, false), 1500)
+                      })
+                    }}
+                  >
+                    {jump.copied ? <Check className="size-4" /> : <Copy className="size-4" />}
+                  </button>
                   <button
                     type="button"
                     title={jump.showSecret && liveEditing ? '隐藏密码' : '显示密码'}

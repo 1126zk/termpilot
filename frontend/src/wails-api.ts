@@ -128,6 +128,7 @@ const api = {
     webService: (id: string, service: string, op: 'start' | 'stop' | 'restart' | 'rm') =>
       invoke<void>(IPC.sessionWebService, [id, service, op]),
     revealSecret: (id: string) => invoke<string | null>(IPC.sessionRevealSecret, [id]),
+    revealJumpSecrets: (id: string) => invoke<string[]>(IPC.sessionRevealJumpSecrets, [id]),
     setOs: (id: string, os: string) => invoke(IPC.sessionSetOs, [id, os]),
     onChanged: (cb: (sessions: SessionConfig[]) => void) => on(IPC.sessionChanged, cb)
   },

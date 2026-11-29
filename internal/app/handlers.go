@@ -398,6 +398,21 @@ func (a *App) hSessionRevealSecret(args []interface{}) (interface{}, error) {
 	return secret, nil
 }
 
+func (a *App) hSessionRevealJumpSecrets(args []interface{}) (interface{}, error) {
+	id, err := argStr(args, 0)
+	if err != nil {
+		return nil, err
+	}
+	secrets, err := a.store.GetJumpSecrets(id)
+	if err != nil {
+		return nil, err
+	}
+	if secrets == nil {
+		secrets = []string{}
+	}
+	return secrets, nil
+}
+
 func (a *App) hHostNoteSet(args []interface{}) (interface{}, error) {
 	hostKey, err := argStr(args, 0)
 	if err != nil {
