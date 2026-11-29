@@ -65,9 +65,11 @@ func publicJumpsOf(input *[]storage.SshHopInput) []storage.SshHop {
 	}
 	out := make([]storage.SshHop, 0, len(*input))
 	for _, hop := range *input {
+		useKey := hop.UseKey != nil && *hop.UseKey
 		out = append(out, storage.SshHop{
 			Host: hop.Host, Port: hop.Port, Username: hop.Username,
 			HasSecret: hop.Secret != nil && *hop.Secret != "",
+			UseKey:    useKey,
 		})
 	}
 	return out

@@ -5,6 +5,8 @@ export interface SshHop {
   username: string
   /** 是否已保存这一跳的加密密码。 */
   hasSecret?: boolean
+  /** 用本机默认私钥登录，不再使用密码。 */
+  useKey?: boolean
 }
 
 /** 创建或修改一条跳板。secret 为明文，只在 IPC 调用内存中短暂存在。 */
@@ -14,6 +16,8 @@ export interface SshHopInput {
   username: string
   /** undefined 表示保留已有密码，空字符串表示清除。 */
   secret?: string
+  /** 用本机默认私钥登录，不再使用密码。 */
+  useKey?: boolean
 }
 
 /**

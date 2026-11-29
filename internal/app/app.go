@@ -319,7 +319,7 @@ func toSshSession(s *storage.SessionConfig) *sshx.SessionConfig {
 		UseKey:   s.UseKey,
 	}
 	for _, hop := range s.Jumps {
-		out.Jumps = append(out.Jumps, sshx.Hop{Host: hop.Host, Port: hop.Port, Username: hop.Username})
+		out.Jumps = append(out.Jumps, sshx.Hop{Host: hop.Host, Port: hop.Port, Username: hop.Username, UseKey: hop.UseKey})
 	}
 	out.Options = toConnectOptions(s.SshOptions)
 	return out

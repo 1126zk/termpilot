@@ -72,6 +72,7 @@ func sessionFields() []FieldSpec {
 				{Name: "port", Type: "integer", Required: true, Min: intPtr(1), Max: intPtr(65535), Description: "跳板端口"},
 				{Name: "username", Type: "string", Required: true, Description: "跳板用户名"},
 				{Name: "secret", Type: "string", Description: "跳板密码。加密保存，之后不会再返回"},
+				{Name: "useKey", Type: "boolean", Description: "用本机默认私钥登录这一跳，不再使用密码"},
 			},
 		},
 		{Name: "group", Type: "string", Description: "侧边栏分组，留空归入未分组"},

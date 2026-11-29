@@ -101,7 +101,15 @@ func Dial(ctx context.Context, session *SessionConfig, secret string, jumpSecret
 
 	var sock net.Conn // 上一跳 forwardOut 出来的隧道
 	for i, hop := range hops {
-		cfg := hopConfig(hop, options)
+		cfg, cleanup, err := hopConfig(hop, options)
+		if err != nil {
+			if sock != nil {
+				_ = sock.Close()
+			}
+			closeJumps()
+			return nil, fmt.Errorf("跳板连接失败: %w", err)
+		}
+		defer cleanup()
 		var client *ssh.Client
 		if sock == nil {
 			// 第一跳直连。TS 里 ProxyCommand 只用于无跳板的正向连接，跳板链不走它。
@@ -114,7 +122,7 @@ func Dial(ctx context.Context, session *SessionConfig, secret string, jumpSecret
 			if err != nil {
 				_ = transport.Close()
 				closeJumps()
-				return nil, fmt.Errorf("跳板连接失败: %w", err)
+				return nil, fmt.Errorf("跳板连接失败: %w", authError(err, hop.useKey))
 			}
 		} else {
 			var err error
@@ -122,7 +130,7 @@ func Dial(ctx context.Context, session *SessionConfig, secret string, jumpSecret
 			if err != nil {
 				_ = sock.Close()
 				closeJumps()
-				return nil, fmt.Errorf("跳板连接失败: %w", err)
+				return nil, fmt.Errorf("跳板连接失败: %w", authError(err, hop.useKey))
 			}
 		}
 		lastDead = &atomic.Bool{}
@@ -184,6 +192,7 @@ type dialHop struct {
 	port     int
 	username string
 	password string
+	useKey   bool
 }
 
 // jumpHops 按 session.Jumps 的顺序展开跳板及各自密码。
@@ -201,14 +210,14 @@ func jumpHops(session *SessionConfig, jumpSecrets []string) []dialHop {
 			username = session.Username
 		}
 		password := ""
-		if i < len(jumpSecrets) {
+		if !hop.UseKey && i < len(jumpSecrets) {
 			password = jumpSecrets[i]
 		}
 		if i == 0 && strings.HasPrefix(username, "jt_") && password != "" && !strings.Contains(username, ":") {
 			username = username + ":" + password
 			password = ""
 		}
-		hops = append(hops, dialHop{host: host, port: or22(hop.Port), username: username, password: password})
+		hops = append(hops, dialHop{host: host, port: or22(hop.Port), username: username, password: password, useKey: hop.UseKey})
 	}
 	return hops
 }
@@ -255,8 +264,25 @@ func authError(err error, useKey bool) error {
 	return err
 }
 
-// hopConfig 跳板自己的连接参数：20s 握手超时，tryKeyboard（keyboard-interactive 全答密码）。
-func hopConfig(hop dialHop, options *ConnectOptions) *ssh.ClientConfig {
+// hopConfig 跳板自己的连接参数：20s 握手超时。
+// 密钥登录和系统 ssh 用同一套默认私钥；密码登录再用 keyboard-interactive 把同一段密码答回去。
+// 返回的函数在握手结束后关掉密钥代理连接。
+func hopConfig(hop dialHop, options *ConnectOptions) (*ssh.ClientConfig, func(), error) {
+	cfg := &ssh.ClientConfig{
+		User:            hop.username,
+		Timeout:         20 * time.Second,
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+	}
+	applyDialOptions(cfg, options)
+	applyAlgorithms(cfg, options)
+	if hop.useKey {
+		signers, closer, err := openSigners(hop.host, hop.username, hop.port)
+		if err != nil {
+			return nil, nil, err
+		}
+		cfg.Auth = []ssh.AuthMethod{ssh.PublicKeys(signers...)}
+		return cfg, closer, nil
+	}
 	keyboard := ssh.KeyboardInteractive(func(_ string, _ string, questions []string, _ []bool) ([]string, error) {
 		answers := make([]string, len(questions))
 		for i := range answers {
@@ -264,18 +290,11 @@ func hopConfig(hop dialHop, options *ConnectOptions) *ssh.ClientConfig {
 		}
 		return answers, nil
 	})
-	cfg := &ssh.ClientConfig{
-		User:            hop.username,
-		Auth:            []ssh.AuthMethod{keyboard},
-		Timeout:         20 * time.Second,
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
-	}
+	cfg.Auth = []ssh.AuthMethod{keyboard}
 	if hop.password != "" {
 		cfg.Auth = append([]ssh.AuthMethod{ssh.Password(hop.password)}, cfg.Auth...)
 	}
-	applyDialOptions(cfg, options)
-	applyAlgorithms(cfg, options)
-	return cfg
+	return cfg, func() {}, nil
 }
 
 // applyDialOptions 对应 TS 的 applyDialOptions：readyTimeoutMs=0 改成 120s 上限。

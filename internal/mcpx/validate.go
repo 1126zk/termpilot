@@ -344,6 +344,13 @@ func hopsArg(raw map[string]any, key string) (*[]storage.SshHopInput, error) {
 			}
 			hop.Secret = &secret
 		}
+		if rawKey, present := obj["useKey"]; present {
+			useKey, ok := rawKey.(bool)
+			if !ok {
+				return nil, fmt.Errorf("%s.%d.useKey 必须是布尔值", key, i)
+			}
+			hop.UseKey = &useKey
+		}
 		out = append(out, hop)
 	}
 	return &out, nil

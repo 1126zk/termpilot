@@ -36,6 +36,11 @@ func TestJumpHops(t *testing.T) {
 		if hops[0].username != "jt_ops:tok" || hops[0].password != "jsecret" {
 			t.Fatalf("hop = %+v", hops[0])
 		}
+		// 密钥登录不把口令并进用户名，也不带密码
+		hops = jumpHops(&SessionConfig{Jumps: []Hop{{Host: "bastion", Username: "jt_ops", UseKey: true}}, Username: "deploy"}, []string{"jsecret"})
+		if !hops[0].useKey || hops[0].username != "jt_ops" || hops[0].password != "" {
+			t.Fatalf("hop = %+v", hops[0])
+		}
 	})
 	t.Run("多跳按顺序使用各自密码", func(t *testing.T) {
 		hops := jumpHops(&SessionConfig{

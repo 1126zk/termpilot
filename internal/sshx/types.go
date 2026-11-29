@@ -25,6 +25,8 @@ type Hop struct {
 	Host     string
 	Port     int
 	Username string
+	// UseKey 为真时按系统 ssh 的默认私钥登录这一跳，不使用传入的密码。
+	UseKey bool
 }
 
 // AlgorithmOptions 保留 OpenSSH 的 + / ^ / - 前缀，拨号时展开成具体列表。

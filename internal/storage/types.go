@@ -24,14 +24,18 @@ type SshHop struct {
 	Port      int    `json:"port"`
 	Username  string `json:"username"`
 	HasSecret bool   `json:"hasSecret,omitempty"`
+	// UseKey 为真时按系统 ssh 的默认私钥登录这一跳，不使用密码。
+	UseKey bool `json:"useKey,omitempty"`
 }
 
 // SshHopInput 创建或修改一跳的输入，Secret 为明文，只在 IPC 调用内存中短暂存在。
+// UseKey 为 nil 表示不修改这一跳原来的登录方式。
 type SshHopInput struct {
 	Host     string  `json:"host"`
 	Port     int     `json:"port"`
 	Username string  `json:"username"`
 	Secret   *string `json:"secret,omitempty"`
+	UseKey   *bool   `json:"useKey,omitempty"`
 }
 
 // SshAlgorithms 保留 OpenSSH 的 + / ^ / - 前缀，拨号时再交给 ssh2。

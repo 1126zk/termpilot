@@ -86,6 +86,7 @@ type jumpRecord struct {
 	Port            int    `json:"port"`
 	Username        string `json:"username"`
 	SecretEncrypted string `json:"secretEncrypted,omitempty"`
+	UseKey          bool   `json:"useKey,omitempty"`
 }
 
 func publicJumps(records []jumpRecord) []SshHop {
@@ -94,6 +95,7 @@ func publicJumps(records []jumpRecord) []SshHop {
 		out = append(out, SshHop{
 			Host: record.Host, Port: record.Port, Username: record.Username,
 			HasSecret: record.SecretEncrypted != "",
+			UseKey:    record.UseKey,
 		})
 	}
 	return out
@@ -110,7 +112,7 @@ func sanitizeJumpInputs(value []SshHopInput) []SshHopInput {
 		if item.Port < 1 || item.Port > 65535 {
 			continue
 		}
-		out = append(out, SshHopInput{Host: host, Port: item.Port, Username: username, Secret: item.Secret})
+		out = append(out, SshHopInput{Host: host, Port: item.Port, Username: username, Secret: item.Secret, UseKey: item.UseKey})
 		if len(out) >= 9 {
 			break
 		}
@@ -126,6 +128,12 @@ func (s *Store) encodeJumps(value []SshHopInput, previous []jumpRecord) (*string
 	records := make([]jumpRecord, 0, len(clean))
 	for _, hop := range clean {
 		record := jumpRecord{Host: hop.Host, Port: hop.Port, Username: hop.Username}
+		old, hasOld := findJumpRecord(previous, hop)
+		if hop.UseKey != nil {
+			record.UseKey = *hop.UseKey
+		} else if hasOld {
+			record.UseKey = old.UseKey
+		}
 		if hop.Secret != nil {
 			encrypted, err := s.encryptSecret(hop.Secret)
 			if err != nil {
@@ -134,7 +142,7 @@ func (s *Store) encodeJumps(value []SshHopInput, previous []jumpRecord) (*string
 			if encrypted != nil {
 				record.SecretEncrypted = *encrypted
 			}
-		} else if old, ok := findJumpRecord(previous, hop); ok {
+		} else if hasOld {
 			record.SecretEncrypted = old.SecretEncrypted
 		}
 		records = append(records, record)

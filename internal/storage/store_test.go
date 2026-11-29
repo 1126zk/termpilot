@@ -704,3 +704,32 @@ func TestUseKeySession(t *testing.T) {
 		t.Fatalf("改回密码不对: %+v %v", switched, err)
 	}
 }
+
+func TestJumpUseKeyRoundTrip(t *testing.T) {
+	s := newStore(t)
+	on := true
+	created, err := s.Create(&SessionInput{
+		Name: "跳板密钥", Group: "", Host: "10.0.0.8", Port: 22, Username: "root", Secret: strPtr("pw"),
+		Jumps: &[]SshHopInput{
+			{Host: "j1", Port: 22, Username: "ops", UseKey: &on},
+		},
+	})
+	if err != nil || len(created.Jumps) != 1 || !created.Jumps[0].UseKey || created.Jumps[0].HasSecret {
+		t.Fatalf("创建: %+v %v", created, err)
+	}
+	kept, err := s.Update(created.ID, &SessionInput{
+		Name: "跳板密钥", Group: "", Host: "10.0.0.8", Port: 22, Username: "root",
+		Jumps: &[]SshHopInput{{Host: "j1", Port: 22, Username: "ops"}},
+	})
+	if err != nil || len(kept.Jumps) != 1 || !kept.Jumps[0].UseKey {
+		t.Fatalf("未提交的登录方式被清了: %+v %v", kept, err)
+	}
+	off := false
+	switched, err := s.Update(created.ID, &SessionInput{
+		Name: "跳板密钥", Group: "", Host: "10.0.0.8", Port: 22, Username: "root",
+		Jumps: &[]SshHopInput{{Host: "j1", Port: 22, Username: "ops", UseKey: &off, Secret: strPtr("jump")}},
+	})
+	if err != nil || switched.Jumps[0].UseKey || !switched.Jumps[0].HasSecret {
+		t.Fatalf("改回密码不对: %+v %v", switched, err)
+	}
+}

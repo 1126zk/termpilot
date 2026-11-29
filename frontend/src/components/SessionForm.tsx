@@ -53,8 +53,8 @@ interface JumpDraft {
   secret: string
   /** 已从库里填过密码。之后空字符串表示清除，否则空着表示先不动已存的密码。 */
   secretReady: boolean
+  useKey: boolean
   showSecret: boolean
-  copied: boolean
 }
 
 const newJumpDraft = (id: number): JumpDraft => ({
@@ -64,8 +64,8 @@ const newJumpDraft = (id: number): JumpDraft => ({
   username: '',
   secret: '',
   secretReady: true,
-  showSecret: false,
-  copied: false
+  useKey: false,
+  showSecret: false
 })
 
 const emptyRule = (): ForwardDraft => ({
@@ -99,7 +99,6 @@ export function SessionFormPanel(props: { frozen?: EditingState }) {
   const [forwards, setForwards] = useState<ForwardDraft[]>([])
   const [jumps, setJumps] = useState<JumpDraft[]>([])
   const [showSecret, setShowSecret] = useState(false)
-  const [secretCopied, setSecretCopied] = useState(false)
   const nextJumpID = useRef(1)
   /** 用户改过才自动保存。初始化填充（含 revealSecret 回填）不算脏 */
   const dirty = useRef(false)
@@ -137,8 +136,8 @@ export function SessionFormPanel(props: { frozen?: EditingState }) {
         username: hop.username,
         secret: '',
         secretReady: false,
-        showSecret: false,
-        copied: false
+        useKey: Boolean(hop.useKey),
+        showSecret: false
       }))
       setJumps(drafts)
       const jumpIds = drafts.map((jump) => jump.id)
@@ -253,7 +252,8 @@ export function SessionFormPanel(props: { frozen?: EditingState }) {
         host,
         port,
         username,
-        secret: draft.secretReady ? draft.secret : draft.secret || undefined
+        useKey: draft.useKey,
+        secret: draft.useKey ? undefined : draft.secretReady ? draft.secret : draft.secret || undefined
       })
     }
     return collected
@@ -365,61 +365,17 @@ export function SessionFormPanel(props: { frozen?: EditingState }) {
             placeholder="用户名"
             onChange={(e) => set('username', e.target.value)}
           />
-          <div className="relative">
-            <span className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground [&_svg]:size-4">
-              <Lock />
-            </span>
-            <Input
-              className={cn('h-10 pl-8', form.useKey ? 'pr-9' : 'pr-24')}
-              type={showSecret && liveEditing ? 'text' : 'password'}
-              value={form.useKey ? '' : form.secret}
-              placeholder="密码"
-              disabled={form.useKey}
-              onChange={(e) => set('secret', e.target.value)}
-            />
-            {!form.useKey && (
-              <button
-                type="button"
-                title="复制密码"
-                disabled={!form.secret}
-                className="absolute top-1/2 right-14.5 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-muted-foreground/10 hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
-                onClick={() => {
-                  const text = form.secret
-                  if (!text) return
-                  void navigator.clipboard.writeText(text).then(() => {
-                    setSecretCopied(true)
-                    window.setTimeout(() => setSecretCopied(false), 1500)
-                  })
-                }}
-              >
-                {secretCopied ? <Check className="size-4" /> : <Copy className="size-4" />}
-              </button>
-            )}
-            {!form.useKey && (
-              <button
-                type="button"
-                title={showSecret && liveEditing ? '隐藏密码' : '显示密码'}
-                className="absolute top-1/2 right-8 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-muted-foreground/10 hover:text-foreground"
-                onClick={() => setShowSecret((v) => !v)}
-              >
-                {showSecret && liveEditing ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-              </button>
-            )}
-            <button
-              type="button"
-              title={form.useKey ? '改用密码' : '用密钥登录'}
-              className={cn(
-                'absolute top-1/2 right-1.5 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-muted-foreground/10 hover:text-foreground',
-                form.useKey && 'text-primary hover:text-primary'
-              )}
-              onClick={() => {
-                dirty.current = true
-                setForm((f) => ({ ...f, useKey: !f.useKey }))
-              }}
-            >
-              <KeyRound className="size-4" />
-            </button>
-          </div>
+          <SecretField
+            value={form.secret}
+            useKey={form.useKey}
+            revealed={showSecret && !!liveEditing}
+            onChange={(value) => set('secret', value)}
+            onToggleReveal={() => setShowSecret((v) => !v)}
+            onToggleKey={() => {
+              dirty.current = true
+              setForm((f) => ({ ...f, useKey: !f.useKey }))
+            }}
+          />
 
           {forwards.map((rule, index) => (
             <div key={index} className="grid gap-1">
@@ -548,42 +504,14 @@ export function SessionFormPanel(props: { frozen?: EditingState }) {
                   placeholder="跳板用户名"
                   onChange={(e) => setJump(jump.id, { username: e.target.value })}
                 />
-                <div className="relative">
-                  <span className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground [&_svg]:size-4">
-                    <Lock />
-                  </span>
-                  <Input
-                    className="h-10 pr-16 pl-8"
-                    type={jump.showSecret && liveEditing ? 'text' : 'password'}
-                    value={jump.secret}
-                    placeholder="密码"
-                    onChange={(e) => setJump(jump.id, { secret: e.target.value, secretReady: true })}
-                  />
-                  <button
-                    type="button"
-                    title="复制密码"
-                    disabled={!jump.secret}
-                    className="absolute top-1/2 right-8 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-muted-foreground/10 hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
-                    onClick={() => {
-                      const text = jump.secret
-                      if (!text) return
-                      void navigator.clipboard.writeText(text).then(() => {
-                        setJump(jump.id, { copied: true }, false)
-                        window.setTimeout(() => setJump(jump.id, { copied: false }, false), 1500)
-                      })
-                    }}
-                  >
-                    {jump.copied ? <Check className="size-4" /> : <Copy className="size-4" />}
-                  </button>
-                  <button
-                    type="button"
-                    title={jump.showSecret && liveEditing ? '隐藏密码' : '显示密码'}
-                    className="absolute top-1/2 right-1.5 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-muted-foreground/10 hover:text-foreground"
-                    onClick={() => setJump(jump.id, { showSecret: !jump.showSecret }, false)}
-                  >
-                    {jump.showSecret && liveEditing ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-                  </button>
-                </div>
+                <SecretField
+                  value={jump.secret}
+                  useKey={jump.useKey}
+                  revealed={jump.showSecret && !!liveEditing}
+                  onChange={(value) => setJump(jump.id, { secret: value, secretReady: true })}
+                  onToggleReveal={() => setJump(jump.id, { showSecret: !jump.showSecret }, false)}
+                  onToggleKey={() => setJump(jump.id, { useKey: !jump.useKey })}
+                />
               </div>
             ))}
 
@@ -608,6 +536,71 @@ export function SessionFormPanel(props: { frozen?: EditingState }) {
           连接
         </button>
       </div>
+    </div>
+  )
+}
+
+/** 密码行：默认圆点，可复制、可显示，也可改用本机密钥。主机和跳板共用。 */
+function SecretField(props: {
+  value: string
+  useKey: boolean
+  revealed: boolean
+  onChange: (value: string) => void
+  onToggleReveal: () => void
+  onToggleKey: () => void
+}) {
+  const [copied, setCopied] = useState(false)
+  return (
+    <div className="relative">
+      <span className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground [&_svg]:size-4">
+        <Lock />
+      </span>
+      <Input
+        className={cn('h-10 pl-8', props.useKey ? 'pr-9' : 'pr-24')}
+        type={props.revealed ? 'text' : 'password'}
+        value={props.useKey ? '' : props.value}
+        placeholder="密码"
+        disabled={props.useKey}
+        onChange={(event) => props.onChange(event.target.value)}
+      />
+      {!props.useKey && (
+        <button
+          type="button"
+          title="复制密码"
+          disabled={!props.value}
+          className="absolute top-1/2 right-14.5 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-muted-foreground/10 hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+          onClick={() => {
+            if (!props.value) return
+            void navigator.clipboard.writeText(props.value).then(() => {
+              setCopied(true)
+              window.setTimeout(() => setCopied(false), 1500)
+            })
+          }}
+        >
+          {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
+        </button>
+      )}
+      {!props.useKey && (
+        <button
+          type="button"
+          title={props.revealed ? '隐藏密码' : '显示密码'}
+          className="absolute top-1/2 right-8 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-muted-foreground/10 hover:text-foreground"
+          onClick={props.onToggleReveal}
+        >
+          {props.revealed ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+        </button>
+      )}
+      <button
+        type="button"
+        title={props.useKey ? '改用密码' : '用密钥登录'}
+        className={cn(
+          'absolute top-1/2 right-1.5 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-muted-foreground/10 hover:text-foreground',
+          props.useKey && 'text-primary hover:text-primary'
+        )}
+        onClick={props.onToggleKey}
+      >
+        <KeyRound className="size-4" />
+      </button>
     </div>
   )
 }
