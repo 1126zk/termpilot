@@ -1,5 +1,5 @@
 import type { Terminal } from '@xterm/xterm'
-import { httpLinkAt } from './links'
+import { activeHttpLink, httpLinkAt } from './links'
 
 /**
  * 全屏程序会打开备用屏幕和鼠标跟踪，让滚轮翻自己的对话、让滑块能被拖动。
@@ -9,9 +9,10 @@ import { httpLinkAt } from './links'
  * 拖动每帧只报最新位置，滑块跟手。
  * 按住中键上下移动时连续翻页，离得越远翻得越快，松手即停。
  * 程序接管了鼠标就发滚轮报告；没接管（如 Kimi 的普通模式）就翻终端自己的回滚。
- * 左键滚动条不变。按住 Shift 不拦截，留给终端自己选文字。
- * 落在网址或 OSC 8 链接上的左键不发给程序：拖动在本地选字，Ctrl+点击打开。跟踪模式保持不动，避免和选区抢这一下。
- * 按住 Ctrl/Cmd 时不截 mousemove，xterm 才能给链接画下划线。
+ * 左键拖动在本地选文字，松手后选区留着，并写入剪贴板。鼠标事件不再转发给程序，否则它一重画选区就没了。
+ * 没拖动、也不在链接上的点按仍发给程序。链接上没按 Ctrl 的点击不打开、也不发给程序。
+ * 按住 Shift 不拦截，留给终端自己选文字。
+ * 按住 Ctrl/Cmd 时不截 mousemove，悬停才出下划线；这时再点一下才用浏览器打开。
  */
 export function bindFullscreenWheel(host: HTMLElement, term: Terminal): () => void {
   // 全屏程序退出后，关闭跟踪的序列可能晚到或没到。这期间继续上报会把 35;…M 打进 shell，
@@ -58,7 +59,7 @@ export function bindFullscreenWheel(host: HTMLElement, term: Terminal): () => vo
   const marker = document.createElement('div')
   marker.className = 'middle-scroll-marker'
 
-  // 链接上的这一下在本地选字、打开，不走 SGR，也不改跟踪模式。
+  // 这一下先在本地选字。松手时如果没拖动，再决定是打开链接还是把点击发给程序。
   let linkPointer = -1
   let linkAnchor: BufferCell | null = null
   let linkUrl: string | null = null
@@ -77,7 +78,7 @@ export function bindFullscreenWheel(host: HTMLElement, term: Terminal): () => vo
     moveTimer = 0
     const item = pending
     pending = null
-    if (!item || !owns()) return
+    if (!item || !owns() || term.hasSelection()) return
     emit(item.action, item.cell, item.alt, item.ctrl)
   }
 
@@ -162,9 +163,23 @@ export function bindFullscreenWheel(host: HTMLElement, term: Terminal): () => vo
     const same = here.x === anchor.x && here.y === anchor.y
     if (!same) selectBetween(term, anchor, here)
     stopLink()
-    if (same && url && ev.type !== 'pointercancel' && (ev.ctrlKey || ev.metaKey)) {
-      window.runtime.BrowserOpenURL(url)
+    if (ev.type === 'pointercancel') return
+    if (!same) {
+      const selected = term.getSelection()
+      if (selected) copyLinkText(selected)
+      return
     }
+    if ((ev.ctrlKey || ev.metaKey) && url) {
+      term.clearSelection()
+      window.runtime.BrowserOpenURL(url)
+      return
+    }
+    // 链接上的单击不当点击。转发给程序的话，它重画，刚选中的字也会被清掉。
+    if (url) return
+    term.clearSelection()
+    const cell = cellOf(host, term, ev)
+    emit('down', cell, ev.altKey, ev.ctrlKey)
+    emit('up', cell, ev.altKey, ev.ctrlKey)
   }
 
   const hideMarker = () => {
@@ -257,28 +272,19 @@ export function bindFullscreenWheel(host: HTMLElement, term: Terminal): () => vo
       scrollFrame = requestAnimationFrame(scrollTick)
       return
     }
-    if (ev.button !== 0 || scrolling || ev.shiftKey || linkPointer >= 0 || !owns()) return
-    const anchor = bufferCell(term, cellOf(host, term, ev))
-    const url = httpLinkAt(term, anchor.x, anchor.y)
-    if (url) {
-      ev.preventDefault()
-      ev.stopPropagation()
-      if (frame) cancelAnimationFrame(frame)
-      frame = 0
-      pending = null
-      linkPointer = ev.pointerId
-      linkAnchor = anchor
-      linkUrl = url
-      term.focus()
-      term.clearSelection()
-      try {
-        host.setPointerCapture(ev.pointerId)
-      } catch {
-        /* 指针已经松开 */
+    if (ev.button !== 0 || scrolling || linkPointer >= 0 || !owns()) return
+    if (ev.shiftKey) {
+      // 选区交给 xterm。松手就复制，不然程序重画会把选区清掉。
+      const id = ev.pointerId
+      const onShiftUp = (up: PointerEvent) => {
+        if (up.pointerId !== id) return
+        window.removeEventListener('pointerup', onShiftUp, true)
+        window.removeEventListener('pointercancel', onShiftUp, true)
+        const text = term.getSelection()
+        if (text) copyLinkText(text)
       }
-      window.addEventListener('pointermove', onLinkMove, true)
-      window.addEventListener('pointerup', onLinkUp, true)
-      window.addEventListener('pointercancel', onLinkUp, true)
+      window.addEventListener('pointerup', onShiftUp, true)
+      window.addEventListener('pointercancel', onShiftUp, true)
       return
     }
     ev.preventDefault()
@@ -286,24 +292,28 @@ export function bindFullscreenWheel(host: HTMLElement, term: Terminal): () => vo
     if (frame) cancelAnimationFrame(frame)
     frame = 0
     pending = null
-    dragging = true
-    pointerId = ev.pointerId
+    const anchor = bufferCell(term, cellOf(host, term, ev))
+    linkPointer = ev.pointerId
+    linkAnchor = anchor
+    linkUrl = httpLinkAt(term, anchor.x, anchor.y) || activeHttpLink(term)
     term.focus()
-    emit('down', cellOf(host, term, ev), ev.altKey, ev.ctrlKey)
+    term.clearSelection()
     try {
       host.setPointerCapture(ev.pointerId)
     } catch {
       /* 指针已经松开 */
     }
-    window.addEventListener('pointermove', onMove, true)
-    window.addEventListener('pointerup', onUp, true)
-    window.addEventListener('pointercancel', onUp, true)
+    window.addEventListener('pointermove', onLinkMove, true)
+    window.addEventListener('pointerup', onLinkUp, true)
+    window.addEventListener('pointercancel', onLinkUp, true)
   }
   const onHover = (ev: PointerEvent) => {
+    if (term.hasSelection()) return
     if (dragging || scrolling || linkPointer >= 0 || ev.buttons !== 0 || ev.shiftKey || ev.ctrlKey || ev.metaKey || !owns() || !wantsHover(term)) return
     schedule('move', ev)
   }
   const onLeave = () => {
+    if (term.hasSelection()) return
     if (dragging || scrolling || linkPointer >= 0 || !owns() || !wantsHover(term)) return
     if (frame) cancelAnimationFrame(frame)
     frame = 0
@@ -340,7 +350,17 @@ export function bindFullscreenWheel(host: HTMLElement, term: Terminal): () => vo
     ev.preventDefault()
     ev.stopPropagation()
   }
+  // xterm 在鼠标跟踪下把按下和松开写进程序。程序一收到就重画，选区立刻消失，链接的点击也会漏出去。
+  const blockMouse = (ev: MouseEvent) => {
+    if (!owns() || ev.shiftKey || ev.type === 'mousemove') return
+    if (ev.button !== 0) return
+    ev.preventDefault()
+    ev.stopPropagation()
+  }
   host.addEventListener('pointerdown', onDown, true)
+  host.addEventListener('mousedown', blockMouse, true)
+  host.addEventListener('mouseup', blockMouse, true)
+  host.addEventListener('click', blockMouse, true)
   host.addEventListener('auxclick', onAuxClick, true)
   host.addEventListener('pointermove', onHover, true)
   host.addEventListener('pointerleave', onLeave, true)
@@ -403,6 +423,9 @@ export function bindFullscreenWheel(host: HTMLElement, term: Terminal): () => vo
     host.classList.remove('term-app-mouse')
     host.removeEventListener('wheel', onWheel, true)
     host.removeEventListener('pointerdown', onDown, true)
+    host.removeEventListener('mousedown', blockMouse, true)
+    host.removeEventListener('mouseup', blockMouse, true)
+    host.removeEventListener('click', blockMouse, true)
     host.removeEventListener('auxclick', onAuxClick, true)
     stopScroll()
     host.removeEventListener('pointermove', onHover, true)
@@ -424,6 +447,15 @@ export function bindFullscreenWheel(host: HTMLElement, term: Terminal): () => vo
 }
 
 type BufferCell = { x: number; y: number }
+
+function copyLinkText(text: string) {
+  const write = window.runtime?.ClipboardSetText
+  if (write) {
+    void write(text).catch(() => navigator.clipboard.writeText(text).catch(() => undefined))
+    return
+  }
+  void navigator.clipboard.writeText(text).catch(() => undefined)
+}
 
 /** cellOf 是视口里从 1 数的格子，选区和链接用缓冲区坐标。 */
 function bufferCell(term: Terminal, cell: { col: number; row: number }): BufferCell {

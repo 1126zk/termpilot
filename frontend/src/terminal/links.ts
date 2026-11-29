@@ -1,8 +1,8 @@
 import type { IBufferLine, ILink, Terminal } from '@xterm/xterm'
 import { FILE_PATH, hideImageHover, IMAGE_PATH, openFilePath, openImagePath, showImageHover } from './imageHover'
 
-const URL_PATTERN = /https?:\/\/[^\s<>"'`]+/g
-const TRAILING_PUNCTUATION = /[.,;:!?，。；！？、]+$/
+// 只收 ASCII。中文和全角标点不是网址的一部分，吞进去的话下划线会铺到地址后面的字上。
+const URL_PATTERN = /https?:\/\/[A-Za-z0-9\-._~:/?#\[\]@!$&'*+,;=%()]+/g
 
 /**
  * 把一行拼成文字，同时记下每个字符落在哪一格、占几格。
@@ -46,25 +46,51 @@ function oscHttpAt(term: Terminal, line: IBufferLine, x: number): string | null 
   return uri && /^https?:\/\//i.test(uri) ? uri : null
 }
 
-/** 这一行里任意一格上的 OSC 8 地址。点在字旁边的空白也算这一行。 */
-function oscOnLine(term: Terminal, line: IBufferLine): string | null {
-  for (let i = 0; i < line.length; i++) {
-    const uri = oscHttpAt(term, line, i)
-    if (uri) return uri
+/** xterm 正在悬停的那条 http(s) 链接。下划线就是它画的，点哪条开哪条。 */
+export function activeHttpLink(term: Terminal): string | null {
+  const text = linkifierLink(term)?.text
+  return typeof text === 'string' && /^https?:\/\//i.test(text) ? text : null
+}
+
+/** 去掉句尾标点。成对的括号留着，单独多出来的右括号（包在句子里的网址）去掉。 */
+function cleanUrl(raw: string): string {
+  let end = raw.length
+  while (end > 0 && isUrlTrailer(raw, end - 1)) end -= 1
+  return raw.slice(0, end)
+}
+
+function isUrlTrailer(raw: string, index: number): boolean {
+  const ch = raw[index]
+  if ('.,;:!?'.includes(ch) || '，。；、'.includes(ch)) return true
+  if (ch !== ')' && ch !== '）' && ch !== ']' && ch !== '】') return false
+  const open = ch === ')' || ch === '）' ? '(' : '['
+  const openFull = ch === ')' || ch === '）' ? '（' : '【'
+  let unmatched = 0
+  for (let i = 0; i < index; i++) {
+    const c = raw[i]
+    if (c === open || c === openFull) unmatched += 1
+    else if (c === ch) unmatched -= 1
   }
-  return null
+  return unmatched <= 0
+}
+
+function linkifierLink(term: Terminal): ILink | undefined {
+  return (term as unknown as {
+    _core?: { linkifier?: { currentLink?: { link?: ILink } } }
+  })._core?.linkifier?.currentLink?.link
 }
 
 /**
- * 这一格所在行上的 http(s) 链接。普通网址会把自动换行的后续行拼回去，
- * 点在这几行的空白上也算；OSC 8 用隐藏的地址。
+ * 这一格上的 http(s) 链接。普通网址会把自动换行的后续行拼回去。
+ * 只认点中的那一格，不把整行都当成链接，否则同一行里的地址没法单独选中复制。
  * 全屏程序占着鼠标时，点在链接上的选字和打开都靠它，不把点击发给程序。
  */
 export function httpLinkAt(term: Terminal, bufferX: number, bufferY: number): string | null {
   const buffer = term.buffer.active
   const direct = buffer.getLine(bufferY)
   if (!direct || bufferX < 0 || bufferX >= direct.length) return null
-  const osc = oscOnLine(term, direct)
+  const x = direct.getCell(bufferX)?.getWidth() === 0 && bufferX > 0 ? bufferX - 1 : bufferX
+  const osc = oscHttpAt(term, direct, x)
   if (osc) return osc
 
   let start = bufferY
@@ -81,19 +107,15 @@ export function httpLinkAt(term: Terminal, bufferX: number, bufferY: number): st
     }
     if (y - start > 80 || !buffer.getLine(y + 1)?.isWrapped) break
   }
-  let onRow: string | null = null
   for (const match of text.matchAll(URL_PATTERN)) {
-    const cleaned = match[0].replace(TRAILING_PUNCTUATION, '')
+    const cleaned = cleanUrl(match[0])
     if (!cleaned || match.index === undefined) continue
     const end = match.index + cleaned.length
-    const x = direct.getCell(bufferX)?.getWidth() === 0 && bufferX > 0 ? bufferX - 1 : bufferX
     for (let i = match.index; i < end; i++) {
-      if (row[i] !== bufferY) continue
-      if (col[i] === x) return cleaned
-      onRow = cleaned
+      if (row[i] === bufferY && col[i] === x) return cleaned
     }
   }
-  return onRow
+  return null
 }
 
 /** 一段文字在屏幕上的位置：横向中点和所在行的上下沿（视口坐标）。终端没挂在画面上时返回 null */
@@ -209,7 +231,7 @@ export function bindTerminalLinks(term: Terminal, termId: string): () => void {
       const line = cells.text
       const links: ILink[] = []
       for (const match of line.matchAll(URL_PATTERN)) {
-        const text = match[0].replace(TRAILING_PUNCTUATION, '')
+        const text = cleanUrl(match[0])
         if (!text || match.index === undefined) continue
         links.push(makeLink(text, match.index, lineNumber, cells, (url) => window.runtime.BrowserOpenURL(url)))
       }
