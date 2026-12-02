@@ -107,6 +107,7 @@ type fakeTerminal struct {
 	execResult terminal.ExecResult
 	bindErr    error
 	statusErr  error
+	onInput    func(termID, data string)
 }
 
 func newFakeTerminal() *fakeTerminal {
@@ -119,6 +120,9 @@ func (f *fakeTerminal) Create(opts terminal.CreateOptions) {
 
 func (f *fakeTerminal) Input(termID, data string) {
 	f.inputs[termID] = append(f.inputs[termID], data)
+	if f.onInput != nil {
+		f.onInput(termID, data)
+	}
 }
 
 func (f *fakeTerminal) Reconnect(termID string) error {

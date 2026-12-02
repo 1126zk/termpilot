@@ -1,5 +1,5 @@
 import { Terminal, type IBufferLine, type ITheme } from '@xterm/xterm'
-import { composeTerminalRange } from './composeGl'
+import { composeTerminalCanvas, composeTerminalRange } from './composeGl'
 import { formatCommand, type CopiedRow } from './copyCommand'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebglAddon } from '@xterm/addon-webgl'
@@ -301,6 +301,25 @@ class TerminalPool {
     })
   }
 
+  /** 当前画面的画布。录制逐帧用，不要求视图正挂在页面上。 */
+  viewportCanvas(termId: string): HTMLCanvasElement | null {
+    const term = this.entries.get(termId)?.term
+    const info = this.pageInfo(termId)
+    const look = this.look(termId)
+    if (!term || !info || !look) return null
+    const start = info.viewportY
+    const end = Math.min(info.length, start + Math.max(1, info.rows))
+    if (end <= start) return null
+    const rect = this.screenRect(termId)
+    return composeTerminalCanvas(term, start, end, {
+      cellWidth: rect && look.cols > 0 ? rect.width / look.cols : look.fontSize * 0.6,
+      cellHeight: rect && look.rows > 0 ? rect.height / look.rows : look.fontSize * look.lineHeight,
+      fontFamily: look.fontFamily,
+      fontSize: look.fontSize,
+      theme: look.theme
+    })
+  }
+
   size(termId: string): { cols: number; rows: number } | null {
     const term = this.entries.get(termId)?.term
     if (!term) return null
@@ -319,6 +338,13 @@ class TerminalPool {
 
   scrollTo(termId: string, line: number): void {
     this.entries.get(termId)?.term.scrollToLine(line)
+  }
+
+  /** 录制时跟着最新输出。全屏程序自己管滚动，不打断它。 */
+  followTail(termId: string): void {
+    const term = this.entries.get(termId)?.term
+    if (!term || term.buffer.active.type === 'alternate') return
+    term.scrollToBottom()
   }
 
   /**

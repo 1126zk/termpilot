@@ -151,6 +151,11 @@ func NewApp() *App {
 		OnState:          func(state mcpx.McpRuntime) { a.emit("mcp:state-event", state) },
 
 		ScreenshotDir: filepath.Join(dir, "screenshots"),
+		RecordDir:     filepath.Join(dir, "recordings"),
+
+		StartRecord: a.startRecord,
+		PaceRecord:  a.paceRecord,
+		StopRecord:  a.stopRecord,
 	})
 
 	a.Bridge = newBridge(a)

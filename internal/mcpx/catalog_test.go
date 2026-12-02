@@ -91,6 +91,21 @@ var toolExpectations = []toolExpect{
 		required: []string{"termId"},
 	},
 	{
+		name:     "term_record_start",
+		props:    map[string]string{"termId": "s", "overlay": "s"},
+		required: []string{"termId"},
+	},
+	{
+		name:     "term_record_step",
+		props:    map[string]string{"termId": "s", "command": "s", "meaning": "s"},
+		required: []string{"termId", "command"},
+	},
+	{
+		name:     "term_record_finish",
+		props:    map[string]string{"termId": "s"},
+		required: []string{"termId"},
+	},
+	{
 		name:     "sftp_list",
 		readOnly: true,
 		props:    map[string]string{"connection": "s", "path": "s"},

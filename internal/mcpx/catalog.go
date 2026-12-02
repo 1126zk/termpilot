@@ -1,5 +1,5 @@
 // Package mcpx 是 TermPilot 本机 MCP 服务：
-//   - 23 个工具（connection_* / term_* / sftp_*）的定义、描述与入参校验；
+//   - 26 个工具（connection_* / term_* / sftp_*）的定义、描述与入参校验；
 //   - StreamableHTTP 挂 127.0.0.1:<port>/mcp（go-sdk），/cli 端点提供
 //     op=tools/schema/call 的命令行协议；
 //   - Host 白名单 + 回环地址 + Bearer 令牌（crypto/subtle 常量时间比较）；
@@ -230,6 +230,31 @@ var TOOLS = []ToolDef{
 		ReadOnly:    true,
 		Images:      "ranged",
 		Input:       lineFields(),
+	},
+	{
+		Name:        "term_record_start",
+		Description: "开始把一扇已经打开的终端录成视频。界面上没有开关。overlay 取 none（不显示）、command（右上角显示正在打的命令）或 meaning（右上角显示含义）。接着用 term_record_step 一条条执行，最后 term_record_finish 合成。同一扇终端同时只能有一次录制。",
+		Input: []FieldSpec{
+			termIDField,
+			{
+				Name: "overlay", Type: "string", Enum: []string{"none", "command", "meaning"},
+				Description: "右上角。none 不显示，command 显示正在打的命令，meaning 显示含义。默认 none",
+			},
+		},
+	},
+	{
+		Name:        "term_record_step",
+		Description: "在这次录制里用打字机打入并执行一条命令，单独录成一段。短命令打得慢，长命令打得快。提示符回来就结束这一段。日志这类不回来的，开头几秒按原速，之后加速，画面大约 15 秒封顶，命令继续在终端里跑；下一条会先录一次 Ctrl+C，等提示符回来再打。meaning 只在 overlay 为 meaning 时用，没写就改显示命令。返回终端最近的输出，用来决定下一条。想下一条的时间不会进视频。",
+		Input: []FieldSpec{
+			termIDField,
+			{Name: "command", Type: "string", Required: true, MaxLen: 4096, Description: "要打进终端并执行的命令。末尾没有换行时会自动回车"},
+			{Name: "meaning", Type: "string", MaxLen: 200, Description: "这条命令是做什么的。overlay 为 meaning 时显示在右上角"},
+		},
+	},
+	{
+		Name:        "term_record_finish",
+		Description: "按顺序把已经录成的片段合成一个 GIF，返回文件路径。中途失败，或 Ctrl+C 后提示符没有回来，也可以调用：已经录成的片段会交回，并说明停在哪一条。",
+		Input:       []FieldSpec{termIDField},
 	},
 	{
 		Name:        "sftp_list",

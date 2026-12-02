@@ -16,7 +16,7 @@ import (
 	"termpilot/internal/terminal"
 )
 
-// invoke 对应 TS McpService.invoke：23 个工具的分发。
+// invoke 对应 TS McpService.invoke：26 个工具的分发。
 // 入参 raw 已经过了 schema 校验与 strip，但运行时校验（编号前缀、必填、
 // 终端/连接存在性）与 TS 一样在这里做。
 func (s *Service) invoke(ctx context.Context, tool string, raw map[string]any) (string, error) {
@@ -274,6 +274,12 @@ func (s *Service) invoke(ctx context.Context, tool string, raw map[string]any) (
 			return "", err
 		}
 		return s.capture(ctx, termID, "scrollback", shot.startLine, shot.endLine, shot.ranged)
+	case "term_record_start":
+		return s.recordStart(raw)
+	case "term_record_step":
+		return s.recordStep(ctx, raw)
+	case "term_record_finish":
+		return s.recordFinish(raw)
 	case "sftp_list":
 		found, err := s.findSessionByKey(raw)
 		if err != nil {

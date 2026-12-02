@@ -509,6 +509,19 @@ export interface CaptureReply {
   error?: string
 }
 
+/** 录制一帧的指令。pace 为 fast 时输出按加速播放。 */
+export interface RecordRun {
+  id: string
+  termId: string
+  caption: string
+  pace: 'live' | 'fast'
+  phase: 'type' | 'output'
+}
+
+export interface RecordStop {
+  id: string
+}
+
 export interface McpSettingsInput {
   enabled: boolean
   port: number

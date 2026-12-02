@@ -16,6 +16,7 @@ import { ToolsPage } from './components/ToolsPage'
 import { startPointerDrag } from './components/flip'
 import { useAppStore, termIdFromView, type SessionSplit, type SplitDir, type SplitState } from './stores/useAppStore'
 import { runCapture } from './terminal/captureView'
+import { paceRecord, runRecord, stopRecord } from './terminal/recordView'
 import { pasteClipboardImage } from './terminal/pasteImage'
 import { setImageOpenHandler } from './terminal/imageHover'
 import { ImageHoverPreview } from './components/ImageHoverPreview'
@@ -42,6 +43,9 @@ export default function App() {
   const focusPane = useAppStore((s) => s.focusPane)
 
   useEffect(() => window.api.capture.onRun((job) => void runCapture(job)), [])
+  useEffect(() => window.api.record.onRun((job) => runRecord(job)), [])
+  useEffect(() => window.api.record.onPace((job) => paceRecord(job)), [])
+  useEffect(() => window.api.record.onStop((job) => stopRecord(job.id)), [])
   useEffect(() => window.api.sftp.onTransfer(useAppStore.getState().onSftpTransfer), [])
 
   // SSH 终端里的 Alt+V：剪贴板是图片就传到服务器并填入路径，否则原样发给服务器。

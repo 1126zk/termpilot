@@ -92,4 +92,13 @@ type Deps struct {
 	// ScreenshotDir 截图落盘限定目录（userData/screenshots 的绝对路径）。
 	// 为空则不校验 CaptureReply.Paths（不建议）。
 	ScreenshotDir string
+	// RecordDir 录屏成片和帧目录（userData/recordings 的绝对路径）。
+	RecordDir string
+
+	// StartRecord 让前端开始按帧抓这扇终端，并在准备好之后返回。
+	StartRecord func(ctx context.Context, job RecordJob) error
+	// PaceRecord 改抓帧节奏和右上角文字。nil 则忽略。
+	PaceRecord func(job RecordJob)
+	// StopRecord 让前端停掉抓帧并等它把最后一帧交完。
+	StopRecord func(ctx context.Context, id string) error
 }

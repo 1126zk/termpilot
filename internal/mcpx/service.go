@@ -49,11 +49,20 @@ type Service struct {
 	mcp      *mcp.Server
 	done     context.Context // 本轮运行的停止信号；Stop 时取消
 	shutdown context.CancelFunc
+
+	recMu   sync.Mutex
+	recs    map[string]*recSession
+	recTerm map[string]string
 }
 
 // New 装配服务。mcp.Server 与工具注册只做一次，Apply/Stop 只控制 HTTP 监听。
 func New(deps Deps) *Service {
-	s := &Service{deps: deps, clients: map[string]bool{}}
+	s := &Service{
+		deps:    deps,
+		clients: map[string]bool{},
+		recs:    map[string]*recSession{},
+		recTerm: map[string]string{},
+	}
 	s.runtime = McpRuntime{Running: false, Port: storage.MCPDefaultPort, Clients: 0}
 	s.done, s.shutdown = context.WithCancel(context.Background())
 	s.mcp = mcp.NewServer(&mcp.Implementation{Name: "termpilot", Version: "0.1.0"}, nil)

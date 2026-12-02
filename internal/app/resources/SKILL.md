@@ -28,6 +28,7 @@ TermPilot 是本机 SSH 终端。用户和 Agent 共用同一套连接和终端�
 - **`term_pty`** 把命令打进一扇已打开的终端，环境在里面持续累积；输出是终端渲染结果（有回显、折行、颜色），适合交互和给人看，不适合程序解析。`timeout` 是这次最多等多久，到点命令还在跑就先交已回来的内容。
 - **TUI、菜单、安装向导**用 `term_write`：`keys` 取 `up`、`down`、`left`、`right`、`ctrl-c` 等，文字放 `text`，回车用 `submit: true`。前台命令停不下来也用 `term_write` 发 `ctrl-c`，不要新开终端去结束它。
 - **优先读文本**：`term_lines`（带行号读缓冲）和 `term_read` 比截图快。要截指定行时先 `term_lines` 看行号，再把 `startLine`/`endLine` 传给 `term_screenshot`，两端都包含；整段历史用 `term_screenshot_scrollback`。
+- **录成视频**：`term_record_start` 开始（`overlay` 取 `none`、`command` 或 `meaning`），`term_record_step` 一条条执行，`term_record_finish` 合成 GIF 并返回路径。想下一条的时间不会进视频。日志这类不回到提示符的会加速并在大约 15 秒封顶，下一条之前会先按 Ctrl+C。中途失败也可以 finish，已经录成的片段会交回。
 - **断线恢复**:`status` 不是 `connected` 时用 `term_reconnect` 恢复同一扇（编号、备注保留），不要 `connection_open` 重开。
 - **分栏**:`term_split` 把这扇终端分到窗口右栏，至少要有两扇标签。`term_split_inside` 在这扇终端的标签内再分到右栏，并新开一扇终端。
 - **文件传输**:`sftp_list / upload / download`。建目录、改名、删除用 `term_exec`。
@@ -40,4 +41,5 @@ TermPilot 是本机 SSH 终端。用户和 Agent 共用同一套连接和终端�
 命令：`term_exec / term_pty`
 终端：`term_list / write / read / lines / reconnect / close / update / open_local / split / split_inside`
 画面：`term_screenshot / term_screenshot_scrollback`
+录屏：`term_record_start / term_record_step / term_record_finish`
 文件：`sftp_list / upload / download`

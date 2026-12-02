@@ -3,6 +3,8 @@ import type {
   Appearance,
   CaptureReply,
   CaptureRun,
+  RecordRun,
+  RecordStop,
   CronEntry,
   DockerInfo,
   ForwardRule,
@@ -268,6 +270,17 @@ const api = {
     read: (file: string) => invoke<string>(IPC.captureRead, [file]),
     reply: (result: CaptureReply) => send(IPC.captureReply, result),
     onRun: (cb: (job: CaptureRun) => void) => on(IPC.captureRun, cb)
+  },
+  record: {
+    ready: (id: string) => invoke<void>(IPC.recordReady, [id]),
+    stopped: (id: string) => invoke<void>(IPC.recordStopped, [id]),
+    frame: (id: string, jpeg: string, delayMs: number) => invoke<void>(IPC.recordFrame, [id, jpeg, delayMs]),
+    hold: (id: string, delayMs: number) => invoke<void>(IPC.recordHold, [id, delayMs]),
+    capped: (id: string) => invoke<void>(IPC.recordCapped, [id]),
+    fault: (id: string, message: string) => invoke<void>(IPC.recordFault, [id, message]),
+    onRun: (cb: (job: RecordRun) => void) => on(IPC.recordRun, cb),
+    onPace: (cb: (job: RecordRun) => void) => on(IPC.recordPace, cb),
+    onStop: (cb: (job: RecordStop) => void) => on(IPC.recordStop, cb)
   },
   conn: {
     log: () => invoke<ConnLogEntry[]>(IPC.connLog, [])

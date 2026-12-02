@@ -155,6 +155,13 @@ func (b *Bridge) buildRoutes() map[string]handler {
 		"term:lines-reply": a.hTermLinesReply,
 		"term:mode-reply":  a.hTermModeReply,
 
+		"record:ready":   a.hRecordReady,
+		"record:stopped": a.hRecordStopped,
+		"record:frame":   a.hRecordFrame,
+		"record:hold":    a.hRecordHold,
+		"record:capped":  a.hRecordCapped,
+		"record:fault":   a.hRecordFault,
+
 		// 应用 / 窗口
 		"app:version":         func(_ []interface{}) (interface{}, error) { return appVersion, nil },
 		"app:save-file":       a.hAppSaveFile,
