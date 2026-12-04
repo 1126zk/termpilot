@@ -102,8 +102,8 @@ interface AppState {
   dockerSudoBySession: Record<string, string>
   /** 网站服务（nginx/caddy）配置采集缓存，按会话存，at 用法同 dockerBySession */
   webBySession: Record<string, { info: WebInfo | null; at: number }>
-  /** SFTP 传输记录按服务器会话归属，同一服务器的多个终端标签共用。speed 为字节/秒 */
-  transfersBySession: Record<string, (SftpTransferEvent & { speed: number })[]>
+  /** SFTP 传输记录按服务器会话归属，同一服务器的多个终端标签共用。speed 为字节/秒，startedAt/endedAt 记录实际传输起止时刻 */
+  transfersBySession: Record<string, (SftpTransferEvent & { speed: number; startedAt: number; endedAt?: number })[]>
   /** 主机地址归一化后的备注，同一台机器上的连接共用 */
   hostNotes: Record<string, string>
   sessionStatus: Record<string, SessionStatus>
@@ -1580,9 +1580,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   onSftpTransfer: (raw) => {
-    const event = { ...raw, speed: transferSpeed(raw) }
-    const list = get().transfersBySession[event.sessionId] ?? []
-    const index = list.findIndex((item) => item.id === event.id)
+    const list = get().transfersBySession[raw.sessionId] ?? []
+    const index = list.findIndex((item) => item.id === raw.id)
+    const now = Date.now()
+    const startedAt = index >= 0 ? list[index]!.startedAt : now
+    const endedAt = raw.done ? (index >= 0 ? list[index]!.endedAt : undefined) ?? now : undefined
+    const event = { ...raw, speed: transferSpeed(raw), startedAt, endedAt }
     const transfers = index < 0 ? [...list, event] : list.map((item, i) => (i === index ? event : item))
     set({ transfersBySession: { ...get().transfersBySession, [event.sessionId]: transfers } })
     if (event.done && !event.error) {

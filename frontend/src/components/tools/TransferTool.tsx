@@ -113,12 +113,16 @@ function formatSize(n: number): string {
   return `${(n / 1024 / 1024 / 1024).toFixed(1)} GB`
 }
 
-function formatEta(seconds: number): string {
-  const s = Math.max(0, Math.ceil(seconds))
+function formatDuration(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds))
   const h = Math.floor(s / 3600)
   const m = Math.floor((s % 3600) / 60)
   const pad = (n: number) => String(n).padStart(2, '0')
   return h > 0 ? `${h}:${pad(m)}:${pad(s % 60)}` : `${m}:${pad(s % 60)}`
+}
+
+function formatEta(seconds: number): string {
+  return formatDuration(Math.ceil(seconds))
 }
 
 /** 左右各挂一棵文件树。拖到另一边时，经本机复制过去。进度在底部一行，标明方向。 */
@@ -209,6 +213,14 @@ export function TransferTool(props: ToolProps & { shown?: boolean }) {
     if (track.settled && !current) return []
     return [{ track, current }]
   })
+  const hasActive = rows.some(({ current }) => current && !current.done)
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!hasActive) return
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [hasActive])
   const dismissAsk = () => {
     if (!pending) return
     dropTrack(pending.key)
@@ -228,6 +240,7 @@ export function TransferTool(props: ToolProps & { shown?: boolean }) {
             : current?.done
               ? 100
               : 0
+        const elapsed = current ? formatDuration(Math.max(0, ((current.endedAt ?? now) - current.startedAt) / 1000)) : ''
         return (
           <div key={track.key} className="shrink-0 border-t px-3 py-2 text-xs text-muted-foreground">
             <div className="flex items-center gap-2">
@@ -240,12 +253,13 @@ export function TransferTool(props: ToolProps & { shown?: boolean }) {
               {current?.error ? (
                 <span className="shrink-0 text-destructive">{current.error}</span>
               ) : current?.done ? (
-                <span className="shrink-0 text-primary">完成</span>
+                <span className="shrink-0 tabular-nums text-primary">完成 · 用时 {elapsed}</span>
               ) : current ? (
                 <span className="shrink-0 tabular-nums">
                   {formatSize(current.transferred)} / {formatSize(current.total)}
                   {current.speed > 0 &&
                     ` · ${formatSize(Math.round(current.speed))}/s · 剩余 ${formatEta((current.total - current.transferred) / current.speed)}`}
+                  {` · 已用 ${elapsed}`}
                 </span>
               ) : (
                 <span className="shrink-0">准备中</span>
