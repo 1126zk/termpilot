@@ -133,7 +133,8 @@ export function TransferTool(props: ToolProps & { shown?: boolean }) {
   const dismissTransfer = useAppStore((s) => s.dismissSftpTransfer)
   const transfersBySession = useAppStore((s) => s.transfersBySession)
   const [tracks, setTracks] = useState<Track[]>(() => relayTracks.slice())
-  const [pending, setPending] = useState<Pending | null>(null)
+  const [pendingQueue, setPendingQueue] = useState<Pending[]>([])
+  const pending = pendingQueue[0] ?? null
   useEffect(() => {
     const sync = () => setTracks(relayTracks.slice())
     relayListeners.add(sync)
@@ -153,7 +154,7 @@ export function TransferTool(props: ToolProps & { shown?: boolean }) {
       setNotice('先选择两边的主机')
       return
     }
-    const key = `${Date.now()}-${fromHost}-${toHost}`
+    const key = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${fromHost}-${toHost}`
     updateTracks((list) => [
       ...list,
       { key, fromId: fromHost, toId: toHost, fromName: nameOf(fromHost), toName: nameOf(toHost), settled: false }
@@ -167,7 +168,7 @@ export function TransferTool(props: ToolProps & { shown?: boolean }) {
           asked = true
           const name = baseName(from.path)
           updateTracks((list) => list.map((item) => (item.key === key ? { ...item, name } : item)))
-          setPending({ key, from, toHost, dir, name })
+          setPendingQueue((queue) => [...queue, { key, from, toHost, dir, name }])
           return
         }
         if (msg && msg !== '已取消') setNotice(msg)
@@ -209,10 +210,14 @@ export function TransferTool(props: ToolProps & { shown?: boolean }) {
     if (slot.relayId) claimed.add(slot.relayId)
     relayBound.set(track.key, slot)
     const current = toList.find((item) => item.id === slot.relayId)
-    if (pending?.key === track.key) return [{ track, current }]
+    if (pendingQueue.some((item) => item.key === track.key)) return [{ track, current }]
     if (track.settled && !current) return []
     return [{ track, current }]
   })
+  const sendMany = (from: { path: string; paths?: string[]; tree: string }, toHost: string, dir: string) => {
+    const paths = from.paths && from.paths.length > 0 ? from.paths : [from.path]
+    for (const path of paths) send({ path, tree: from.tree }, toHost, dir)
+  }
   const hasActive = rows.some(({ current }) => current && !current.done)
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -224,13 +229,13 @@ export function TransferTool(props: ToolProps & { shown?: boolean }) {
   const dismissAsk = () => {
     if (!pending) return
     dropTrack(pending.key)
-    setPending(null)
+    setPendingQueue((queue) => queue.slice(1))
   }
   const choose = (mode: RelayMode) => {
     if (!pending) return
     const next = pending
     dropTrack(next.key)
-    setPending(null)
+    setPendingQueue((queue) => queue.slice(1))
     send(next.from, next.toHost, next.dir, mode)
   }
   const progress = rows.map(({ track, current }) => {
@@ -302,7 +307,7 @@ export function TransferTool(props: ToolProps & { shown?: boolean }) {
             tab={left.tab}
             detached
             shown={props.shown}
-            onForeignDrop={(from, dir) => send(from, left.hostId, dir)}
+            onForeignDrop={(from, dir) => sendMany(from, left.hostId, dir)}
           />
         </div>
         <div className="mb-4 mt-1 w-0.5 shrink-0 bg-foreground/40" />
@@ -311,7 +316,7 @@ export function TransferTool(props: ToolProps & { shown?: boolean }) {
             tab={right.tab}
             detached
             shown={props.shown}
-            onForeignDrop={(from, dir) => send(from, right.hostId, dir)}
+            onForeignDrop={(from, dir) => sendMany(from, right.hostId, dir)}
           />
         </div>
       </div>

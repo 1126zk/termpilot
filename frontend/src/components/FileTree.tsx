@@ -29,6 +29,7 @@ type FsBackend = {
   uploadPaths: (dir: string, paths: string[]) => Promise<number>
   download: (file: RemoteFile) => Promise<boolean>
   downloadDir: (file: RemoteFile) => Promise<boolean>
+  downloadMany: (files: RemoteFile[]) => Promise<boolean>
   archive: (dir: string) => Promise<void>
 }
 
@@ -45,7 +46,7 @@ export function FileTree(props: {
   detached?: boolean
   /** 互传页切走后树还挂着。再次露出时后台刷新，不把已有列表清成「正在连接」。 */
   shown?: boolean
-  onForeignDrop?: (from: { path: string; tree: string }, dir: string) => void
+  onForeignDrop?: (from: { path: string; paths?: string[]; tree: string }, dir: string) => void
 }) {
   const tab = props.tab
   const local = tab?.kind === 'local'
@@ -57,7 +58,7 @@ export function FileTree(props: {
   const [cache, setCache] = useState<Record<string, DirListing>>({})
   const [open, setOpen] = useState<Record<string, boolean>>({})
   const [loading, setLoading] = useState<Record<string, boolean>>({})
-  const [selected, setSelected] = useState<string | null>(null)
+  const [selected, setSelected] = useState<string[]>([])
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [making, setMaking] = useState(false)
@@ -68,10 +69,13 @@ export function FileTree(props: {
   // 右键选了重命名/新建文件夹后，菜单关闭时阻止 Radix 把焦点还给列表项，否则弹层的输入框会被顶得失焦
   const panelMenu = useMenuAction()
   const [renameError, setRenameError] = useState('')
-  const [removing, setRemoving] = useState<RemoteFile | null>(null)
+  const [removing, setRemoving] = useState<RemoteFile[]>([])
   const [removeError, setRemoveError] = useState('')
   const [removeBusy, setRemoveBusy] = useState(false)
   const [removeProgress, setRemoveProgress] = useState<RemoveProgressEvent | null>(null)
+  const [removeBatchDone, setRemoveBatchDone] = useState(0)
+  const [removeBatchTotal, setRemoveBatchTotal] = useState(0)
+  const removingPathRef = useRef<string | null>(null)
   const removeInFlight = useRef(false)
   const [dropDir, setDropDir] = useState<string | null>(null)
   const dropRef = useRef<(dir: string, paths: string[]) => void>(() => undefined)
@@ -126,6 +130,7 @@ export function FileTree(props: {
       uploadPaths: (dir, paths) => sftp.uploadPaths(id, dir, paths),
       download: (file) => sftp.download(id, file),
       downloadDir: (file) => sftp.downloadDir(id, file),
+      downloadMany: (files) => sftp.downloadMany(id, files),
       archive: (dir) => sftp.archive(id, dir)
     }
   }, [local, sessionId])
@@ -150,7 +155,7 @@ export function FileTree(props: {
       setEntries(orderEntries(res.entries))
       setCache({})
       setOpen({ [res.path]: true })
-      setSelected(res.path)
+      setSelected([res.path])
       setError('')
     },
     [fs, backendKey, tab?.shell]
@@ -176,7 +181,7 @@ export function FileTree(props: {
     setEntries([])
     setCache({})
     setOpen({})
-    setSelected(null)
+    setSelected([])
     setError('')
     setDraft(null)
     setMaking(false)
@@ -265,7 +270,7 @@ export function FileTree(props: {
     const tick = async () => {
       if (stopped || inflight || document.hidden) return
       const cur = pollState.current
-      if (!cur.fs || cur.busy || cur.making || cur.renaming || cur.removing || cur.error === NO_SFTP) return
+      if (!cur.fs || cur.busy || cur.making || cur.renaming || cur.removing.length > 0 || cur.error === NO_SFTP) return
       const listRoot = cur.entries.length <= LARGE_DIR
       const rootAtStart = cur.root
       const paths = Object.keys(cur.open).filter((p) => {
@@ -356,7 +361,7 @@ export function FileTree(props: {
     if (!resumeListed.current) return
     resumeListed.current = false
     const cur = pollState.current
-    if (!cur.fs || cur.busy || cur.making || cur.renaming || cur.removing) return
+    if (!cur.fs || cur.busy || cur.making || cur.renaming || cur.removing.length > 0) return
     if (cur.entries.length === 0 && cur.root === '.') return
     const token = ++listingGen.current
     const rootAtStart = cur.root
@@ -423,35 +428,65 @@ export function FileTree(props: {
     }
   }
 
+  const selectedSet = useMemo(() => new Set(selected), [selected])
+  const selectedItems = useMemo(
+    () =>
+      rows.flatMap((row) =>
+        row.type === 'entry' && selectedSet.has(row.item.path) ? [row.item] : []
+      ),
+    [rows, selectedSet]
+  )
+
+  const removingKey = removing.map((item) => item.path).join('\0')
   useEffect(() => {
     setRemoveProgress(null)
-  }, [removing?.path])
+    setRemoveBatchDone(0)
+    setRemoveBatchTotal(0)
+  }, [removingKey])
 
   useEffect(() => {
-    const item = removing
-    if (!item || item.kind !== 'dir') return
+    if (removing.length === 0) return
     const apply = (event: RemoveProgressEvent) => {
-      if (event.path !== item.path) return
+      if (removingPathRef.current && event.path !== removingPathRef.current) return
       if (!local && event.sessionId !== sessionId) return
       setRemoveProgress(event)
     }
     return local ? window.api.localfs.onRemoveProgress(apply) : window.api.sftp.onRemoveProgress(apply)
-  }, [removing, local, sessionId])
+  }, [removing.length, local, sessionId])
 
   const remove = async () => {
-    const item = removing
-    if (!fs || !item || removeInFlight.current) return
+    const items = pruneNestedItems(removing)
+    if (!fs || items.length === 0 || removeInFlight.current) return
     removeInFlight.current = true
     setRemoveBusy(true)
     setRemoveError('')
     setRemoveProgress(null)
+    setRemoveBatchDone(0)
+    setRemoveBatchTotal(items.length)
+    const removedPaths = new Set<string>()
+    const parents = new Set<string>()
     try {
-      await fs.remove(item.path, item.kind)
-      setRemoving(null)
-      await listInto(parentDir(item.path) ?? root)
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i]!
+        removingPathRef.current = item.path
+        setRemoveProgress(null)
+        await fs.remove(item.path, item.kind)
+        removedPaths.add(item.path)
+        parents.add(parentDir(item.path) ?? root)
+        setRemoveBatchDone(i + 1)
+      }
+      setRemoving([])
+      setSelected((prev) => prev.filter((p) => !removedPaths.has(p)))
+      for (const dir of parents) await listInto(dir)
     } catch (e) {
       setRemoveError(sftpMessage(e))
+      if (removedPaths.size > 0) {
+        setRemoving(items.filter((item) => !removedPaths.has(item.path)))
+        setSelected((prev) => prev.filter((p) => !removedPaths.has(p)))
+        for (const dir of parents) await listInto(dir)
+      }
     } finally {
+      removingPathRef.current = null
       removeInFlight.current = false
       setRemoveBusy(false)
     }
@@ -610,6 +645,17 @@ export function FileTree(props: {
     }
   }
 
+  const downloadMany = async (items: RemoteFile[]) => {
+    if (!fs) return
+    const list = pruneNestedItems(items)
+    if (list.length === 0) return
+    try {
+      await fs.downloadMany(list)
+    } catch (e) {
+      setError(sftpMessage(e))
+    }
+  }
+
   const archiveDir = async (path: string) => {
     if (!fs || busy) return
     setBusy(true)
@@ -691,14 +737,14 @@ export function FileTree(props: {
     if (uploaded) void refreshRef.current()
   }, [transfers])
 
-  const dragLocalOut = (path: string) => {
-    if (dragging.current) return
+  const dragLocalOut = (paths: string[]) => {
+    if (dragging.current || paths.length === 0) return
     dragging.current = true
     beginTreeMove()
     void (async () => {
       let failed = ''
       try {
-        await window.api.localfs.dragMove([path])
+        await window.api.localfs.dragMove(paths)
       } catch (error) {
         failed = sftpMessage(error)
       } finally {
@@ -735,24 +781,24 @@ export function FileTree(props: {
             <div
               role="treeitem"
               aria-expanded={rootOpen}
-              aria-selected={selected === root}
+              aria-selected={selectedSet.has(root)}
               title={root}
               className={`flex h-7 w-full cursor-pointer items-center pr-2 text-sm select-none hover:bg-foreground/5 ${
-                dropDir === root ? DROP_HIGHLIGHT : selected === root ? 'bg-foreground/10' : ''
+                dropDir === root ? DROP_HIGHLIGHT : selectedSet.has(root) ? 'bg-foreground/10' : ''
               }`}
               draggable
               onDragStart={(e) => {
                 if (local) {
                   e.preventDefault()
-                  dragLocalOut(root)
+                  dragLocalOut([root])
                   return
                 }
-                e.dataTransfer.setData(TREE_PATH_MIME, JSON.stringify({ path: root, local: false, tree: treeId }))
+                e.dataTransfer.setData(TREE_PATH_MIME, JSON.stringify({ path: root, paths: [root], local: false, tree: treeId }))
                 e.dataTransfer.effectAllowed = 'copyMove'
               }}
-              onContextMenu={() => setSelected(root)}
+              onContextMenu={() => setSelected([root])}
               onClick={() => {
-                setSelected(root)
+                setSelected([root])
                 void toggle(root)
               }}
             >
@@ -791,36 +837,85 @@ export function FileTree(props: {
     const item = row.item
     const isDir = item.kind === 'dir'
     const expanded = isDir && !!open[item.path]
+    const isSelected = selectedSet.has(item.path)
+    const multiTargets = isSelected && selectedItems.length > 1 ? pruneNestedItems(selectedItems) : []
+    const showBatchMenu =
+      multiTargets.length > 1 || (multiTargets.length === 1 && multiTargets[0]!.path !== item.path)
     return (
       <ContextMenu>
         <ContextMenuTrigger asChild>
           <div
             role="treeitem"
             aria-expanded={isDir ? expanded : undefined}
-            aria-selected={selected === item.path}
+            aria-selected={isSelected}
             title={item.kind === 'dir' ? item.path : `${item.name}  ${formatSize(item.size)}`}
             className={`flex h-7 w-full cursor-pointer items-center pr-2 text-left text-sm select-none hover:bg-foreground/5 ${
-              dropDir === item.path ? DROP_HIGHLIGHT : selected === item.path ? 'bg-foreground/10' : ''
+              dropDir === item.path ? DROP_HIGHLIGHT : isSelected ? 'bg-foreground/10' : ''
             }`}
             style={{ paddingLeft: row.depth * TREE_INDENT }}
             data-drop-dir={isDir ? item.path : parentDir(item.path) ?? root}
             draggable
             onDragStart={(e) => {
+              const dragPaths =
+                multiTargets.length > 0 ? multiTargets.map((entry) => entry.path) : [item.path]
               if (local) {
                 e.preventDefault()
-                dragLocalOut(item.path)
+                dragLocalOut(dragPaths)
                 return
               }
-              e.dataTransfer.setData(TREE_PATH_MIME, JSON.stringify({ path: item.path, local: false, tree: treeId }))
+              e.dataTransfer.setData(
+                TREE_PATH_MIME,
+                JSON.stringify({ path: dragPaths[0] ?? item.path, paths: dragPaths, local: false, tree: treeId })
+              )
               e.dataTransfer.effectAllowed = 'copyMove'
             }}
-            onContextMenu={() => setSelected(item.path)}
-            onClick={() => {
-              setSelected(item.path)
-              if (isDir) clickDir(item.path)
-              else openFile(item, false)
+            onContextMenu={() => {
+              if (!isSelected) setSelected([item.path])
             }}
-            onDoubleClick={() => {
+            onClick={(e) => {
+              if (e.ctrlKey || e.metaKey) {
+                e.preventDefault()
+                if (dirClick.current) {
+                  window.clearTimeout(dirClick.current.timer)
+                  dirClick.current = null
+                }
+                setSelected((prev) => {
+                  const set = new Set(prev.filter((p) => p !== root))
+                  if (isDir) {
+                    const group = [item.path, ...descendantPathsOf(rows, item.path)]
+                    const allSelected = group.every((p) => set.has(p))
+                    if (allSelected) {
+                      for (const p of group) set.delete(p)
+                      for (const p of Array.from(set)) {
+                        if (isDescendantPath(item.path, p)) set.delete(p)
+                      }
+                    } else {
+                      for (const p of group) set.add(p)
+                    }
+                    return Array.from(set)
+                  }
+                  if (set.has(item.path)) {
+                    set.delete(item.path)
+                    for (const p of Array.from(set)) {
+                      if (isDescendantPath(item.path, p)) set.delete(p)
+                    }
+                  } else {
+                    set.add(item.path)
+                  }
+                  return Array.from(set)
+                })
+                return
+              }
+              if (isDir) {
+                setSelected([])
+                clickDir(item.path)
+              } else {
+                setSelected([item.path])
+                openFile(item, false)
+              }
+            }}
+            onDoubleClick={(e) => {
+              if (e.ctrlKey || e.metaKey) return
               if (isDir) openDir(item.path)
               else openFile(item, true)
             }}
@@ -830,67 +925,80 @@ export function FileTree(props: {
           </div>
         </ContextMenuTrigger>
         <ContextMenuContent onCloseAutoFocus={panelMenu.keepFocusOnClose}>
-          {item.kind === 'dir' && (
-            <ContextMenuItem
-              onClick={() => {
-                panelMenu.openFromMenu(() => {
-                  setFolderError('')
-                  setMkdirTarget(item.path)
-                  setMaking(true)
-                })
-              }}
-            >
-              <FolderPlus /> 新建文件夹
-            </ContextMenuItem>
+          {showBatchMenu ? (
+            <>
+              <ContextMenuItem onClick={() => void downloadMany(multiTargets)}>
+                <Download /> {multiTargets.length > 1 ? `下载 (${multiTargets.length})` : '下载'}
+              </ContextMenuItem>
+              <ContextMenuItem onClick={() => panelMenu.openFromMenu(() => setRemoving(multiTargets))}>
+                <Trash2 /> {multiTargets.length > 1 ? `删除 (${multiTargets.length})` : '删除'}
+              </ContextMenuItem>
+            </>
+          ) : (
+            <>
+              {item.kind === 'dir' && (
+                <ContextMenuItem
+                  onClick={() => {
+                    panelMenu.openFromMenu(() => {
+                      setFolderError('')
+                      setMkdirTarget(item.path)
+                      setMaking(true)
+                    })
+                  }}
+                >
+                  <FolderPlus /> 新建文件夹
+                </ContextMenuItem>
+              )}
+              {item.kind === 'dir' && (
+                <ContextMenuItem onClick={() => void uploadFilesInto(item.path)}>
+                  <Upload /> 上传文件
+                </ContextMenuItem>
+              )}
+              {item.kind === 'dir' && (
+                <ContextMenuItem onClick={() => void uploadDirInto(item.path)}>
+                  <FolderUp /> 上传文件夹
+                </ContextMenuItem>
+              )}
+              {item.kind !== 'dir' && (
+                <ContextMenuItem onClick={() => openFile(item, true, true)}>
+                  <Eye /> 查看
+                </ContextMenuItem>
+              )}
+              {item.kind !== 'dir' && !isImage(item.name) && (
+                <ContextMenuItem onClick={() => openFile(item, true, false)}>
+                  <FilePenLine /> 编辑
+                </ContextMenuItem>
+              )}
+              <ContextMenuItem
+                onClick={() => {
+                  panelMenu.openFromMenu(() => {
+                    setRenameError('')
+                    setRenaming(item)
+                  })
+                }}
+              >
+                <Pencil /> 重命名
+              </ContextMenuItem>
+              {item.kind !== 'dir' && (
+                <ContextMenuItem onClick={() => download(item)}>
+                  <Download /> 下载
+                </ContextMenuItem>
+              )}
+              {item.kind === 'dir' && (
+                <ContextMenuItem onClick={() => downloadDir(item)}>
+                  <Download /> 下载
+                </ContextMenuItem>
+              )}
+              {item.kind === 'dir' && (
+                <ContextMenuItem onClick={() => void archiveDir(item.path)}>
+                  <FileArchive /> 压缩
+                </ContextMenuItem>
+              )}
+              <ContextMenuItem onClick={() => panelMenu.openFromMenu(() => setRemoving([item]))}>
+                <Trash2 /> 删除
+              </ContextMenuItem>
+            </>
           )}
-          {item.kind === 'dir' && (
-            <ContextMenuItem onClick={() => void uploadFilesInto(item.path)}>
-              <Upload /> 上传文件
-            </ContextMenuItem>
-          )}
-          {item.kind === 'dir' && (
-            <ContextMenuItem onClick={() => void uploadDirInto(item.path)}>
-              <FolderUp /> 上传文件夹
-            </ContextMenuItem>
-          )}
-          {item.kind !== 'dir' && (
-            <ContextMenuItem onClick={() => openFile(item, true, true)}>
-              <Eye /> 查看
-            </ContextMenuItem>
-          )}
-          {item.kind !== 'dir' && !isImage(item.name) && (
-            <ContextMenuItem onClick={() => openFile(item, true, false)}>
-              <FilePenLine /> 编辑
-            </ContextMenuItem>
-          )}
-          <ContextMenuItem
-            onClick={() => {
-              panelMenu.openFromMenu(() => {
-                setRenameError('')
-                setRenaming(item)
-              })
-            }}
-          >
-            <Pencil /> 重命名
-          </ContextMenuItem>
-          {item.kind !== 'dir' && (
-            <ContextMenuItem onClick={() => download(item)}>
-              <Download /> 下载
-            </ContextMenuItem>
-          )}
-          {item.kind === 'dir' && (
-            <ContextMenuItem onClick={() => downloadDir(item)}>
-              <Download /> 下载
-            </ContextMenuItem>
-          )}
-          {item.kind === 'dir' && (
-            <ContextMenuItem onClick={() => void archiveDir(item.path)}>
-              <FileArchive /> 压缩
-            </ContextMenuItem>
-          )}
-          <ContextMenuItem onClick={() => panelMenu.openFromMenu(() => setRemoving(item))}>
-            <Trash2 /> 删除
-          </ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>
     )
@@ -923,17 +1031,22 @@ export function FileTree(props: {
         e.preventDefault()
         e.dataTransfer.dropEffect = 'move'
         try {
-          const item = JSON.parse(raw) as { path: string; local?: boolean; tree?: string }
-          if (!item.path) return
+          const item = JSON.parse(raw) as { path?: string; paths?: string[]; local?: boolean; tree?: string }
+          const paths = Array.isArray(item.paths) && item.paths.length > 0 ? item.paths : item.path ? [item.path] : []
+          if (paths.length === 0) return
           if (item.tree && item.tree !== treeId) {
-            props.onForeignDrop?.({ path: item.path, tree: item.tree }, dir)
+            props.onForeignDrop?.({ path: paths[0]!, paths, tree: item.tree }, dir)
             return
           }
           if (local) {
-            if (item.local) void moveLocalInto(dir, [item.path])
+            if (item.local) void moveLocalInto(dir, paths)
             return
           }
-          if (!item.local) void moveRemoteInto(dir, item.path)
+          if (!item.local) {
+            void (async () => {
+              for (const p of paths) await moveRemoteInto(dir, p)
+            })()
+          }
         } catch {
           /* 不是文件树拖出来的 */
         }
@@ -1105,22 +1218,32 @@ export function FileTree(props: {
         onSave={(value) => void mkdir(value)}
       />
       <PanelConfirm
-        open={removing !== null}
-        title={removing?.kind === 'dir' ? '删除文件夹' : '删除文件'}
+        open={removing.length > 0}
+        title={
+          removing.length > 1
+            ? `删除 ${removing.length} 项`
+            : removing[0]?.kind === 'dir'
+              ? '删除文件夹'
+              : '删除文件'
+        }
         message={
-          removing?.kind === 'dir'
-            ? `删除 ${removing.name} 及其中的所有文件？删除后无法恢复。`
-            : `删除 ${removing?.name ?? ''}？删除后无法恢复。`
+          removing.length > 1
+            ? `删除选中的 ${removing.length} 项？删除后无法恢复。`
+            : removing[0]?.kind === 'dir'
+              ? `删除 ${removing[0].name} 及其中的所有文件？删除后无法恢复。`
+              : `删除 ${removing[0]?.name ?? ''}？删除后无法恢复。`
         }
         error={removeError}
         busy={removeBusy}
         percent={
-          removing?.kind === 'dir' && removeProgress && removeProgress.total > 0
-            ? Math.min(100, Math.round((removeProgress.removed / removeProgress.total) * 100))
-            : undefined
+          removing.length > 1 && removeBatchTotal > 0
+            ? Math.min(100, Math.round((removeBatchDone / removeBatchTotal) * 100))
+            : removing[0]?.kind === 'dir' && removeProgress && removeProgress.total > 0
+              ? Math.min(100, Math.round((removeProgress.removed / removeProgress.total) * 100))
+              : undefined
         }
         onClose={() => {
-          setRemoving(null)
+          setRemoving([])
           setRemoveError('')
         }}
         onConfirm={() => void remove()}
@@ -1145,6 +1268,43 @@ type TreeRow =
   | { type: 'root' }
   | { type: 'entry'; item: RemoteFile; depth: number }
   | { type: 'note'; id: string; text: string; depth: number; error?: boolean }
+
+function normTreePath(path: string): string {
+  const norm = path.replaceAll('\\', '/')
+  return norm.length > 1 ? norm.replace(/\/+$/, '') : norm
+}
+
+function isDescendantPath(child: string, dir: string): boolean {
+  const c = normTreePath(child)
+  const d = normTreePath(dir)
+  if (!c || !d || c === d) return false
+  return c.startsWith(d.endsWith('/') ? d : `${d}/`)
+}
+
+function descendantPathsOf(rows: TreeRow[], dirPath: string): string[] {
+  return rows.flatMap((row) =>
+    row.type === 'entry' && isDescendantPath(row.item.path, dirPath) ? [row.item.path] : []
+  )
+}
+
+/** 去掉重复项，以及已被同批次选中父目录包含的子项。 */
+function pruneNestedItems(items: RemoteFile[]): RemoteFile[] {
+  const seen = new Set<string>()
+  const uniq: RemoteFile[] = []
+  const dirs: string[] = []
+  for (const item of items) {
+    const p = normTreePath(item.path)
+    if (!p || seen.has(p)) continue
+    seen.add(p)
+    uniq.push(item)
+    if (item.kind === 'dir') dirs.push(p)
+  }
+  if (dirs.length === 0) return uniq
+  return uniq.filter((item) => {
+    const p = normTreePath(item.path)
+    return !dirs.some((d) => isDescendantPath(p, d))
+  })
+}
 
 function orderEntries(items: RemoteFile[]): RemoteFile[] {
   if (items.length > LARGE_DIR) return items

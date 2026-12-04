@@ -145,8 +145,10 @@ export function TerminalView(props: { termId: string; active: boolean }) {
               const side = state.sideTerms.find((item) => item.id === props.termId)
               const tab = state.tabs.find((item) => item.id === (side?.parentId ?? props.termId))
               try {
-                const item = JSON.parse(raw) as { path: string; local: boolean }
-                if (tab) insertPaths(tab, [item.path], item.local, props.termId)
+                const item = JSON.parse(raw) as { path?: string; paths?: string[]; local: boolean }
+                const paths =
+                  Array.isArray(item.paths) && item.paths.length > 0 ? item.paths : item.path ? [item.path] : []
+                if (tab && paths.length > 0) insertPaths(tab, paths, item.local, props.termId)
               } catch {
                 /* 不是文件树拖出来的 */
               }

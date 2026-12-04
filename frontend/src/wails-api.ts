@@ -194,6 +194,8 @@ const api = {
       invoke<boolean>(IPC.sftpDownload, [sessionId, file]),
     downloadDir: (sessionId: string, file: RemoteFile) =>
       invoke<boolean>(IPC.sftpDownloadDir, [sessionId, file]),
+    downloadMany: (sessionId: string, files: RemoteFile[]) =>
+      invoke<boolean>(IPC.sftpDownloadMany, [sessionId, files]),
     read: (sessionId: string, path: string) => invoke<string>(IPC.sftpRead, [sessionId, path]),
     /** 整张图片的 base64 */
     readImage: (sessionId: string, path: string) => invoke<string>(IPC.sftpReadImage, [sessionId, path]),
@@ -224,6 +226,7 @@ const api = {
     dragMove: (paths: string[]) => invoke<void>(IPC.localfsDragMove, [paths]),
     download: (file: RemoteFile) => invoke<boolean>(IPC.localfsDownload, [file]),
     downloadDir: (file: RemoteFile) => invoke<boolean>(IPC.localfsDownloadDir, [file]),
+    downloadMany: (files: RemoteFile[]) => invoke<boolean>(IPC.localfsDownloadMany, [files]),
     read: (path: string) => invoke<string>(IPC.localfsRead, [path]),
     /** 整张图片的 base64 */
     readImage: (path: string) => invoke<string>(IPC.localfsReadImage, [path]),

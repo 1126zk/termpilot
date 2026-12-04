@@ -690,6 +690,42 @@ func (a *App) hSftpDownloadDir(args []interface{}) (interface{}, error) {
 	return true, nil
 }
 
+func (a *App) hSftpDownloadMany(args []interface{}) (interface{}, error) {
+	sessionID, err := argStr(args, 0)
+	if err != nil {
+		return nil, err
+	}
+	files, err := arg[[]sftpx.RemoteFile](args, 1)
+	if err != nil {
+		return nil, err
+	}
+	targets := resolveDownloadTargets(files)
+	if len(targets) == 0 {
+		return false, nil
+	}
+	picked, err := wailsRuntime.OpenDirectoryDialog(a.ctx, wailsRuntime.OpenDialogOptions{Title: "下载到哪个文件夹"})
+	if err != nil {
+		return nil, err
+	}
+	if picked == "" {
+		return false, nil
+	}
+	for _, target := range targets {
+		item := target.file
+		item.Name = target.saveName
+		if item.Kind == sftpx.KindDir {
+			if err := a.sftp.DownloadDir(sessionID, item, picked); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if err := a.sftp.Download(sessionID, item, filepath.Join(picked, target.saveName)); err != nil {
+			return nil, err
+		}
+	}
+	return true, nil
+}
+
 func (a *App) hSftpRelay(args []interface{}) (interface{}, error) {
 	fromID, err := argStr(args, 0)
 	if err != nil {
@@ -1050,6 +1086,30 @@ func (a *App) hLocalDownloadDir(args []interface{}) (interface{}, error) {
 	return true, nil
 }
 
+func (a *App) hLocalDownloadMany(args []interface{}) (interface{}, error) {
+	files, err := arg[[]sftpx.RemoteFile](args, 0)
+	if err != nil {
+		return nil, err
+	}
+	targets := resolveDownloadTargets(files)
+	if len(targets) == 0 {
+		return false, nil
+	}
+	picked, err := wailsRuntime.OpenDirectoryDialog(a.ctx, wailsRuntime.OpenDialogOptions{Title: "下载到哪个文件夹"})
+	if err != nil {
+		return nil, err
+	}
+	if picked == "" {
+		return false, nil
+	}
+	for _, target := range targets {
+		if err := a.local.CopyTo(target.file.Path, filepath.Join(picked, target.saveName)); err != nil {
+			return nil, err
+		}
+	}
+	return true, nil
+}
+
 func (a *App) hLocalRead(args []interface{}) (interface{}, error) {
 	path, err := argStr(args, 0)
 	if err != nil {
@@ -1325,4 +1385,104 @@ func twoStrings(args []interface{}) (string, string, error) {
 		return "", "", err
 	}
 	return first, second, nil
+}
+
+type downloadTarget struct {
+	file     sftpx.RemoteFile
+	saveName string
+}
+
+func normSlashPath(p string) string {
+	norm := strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")
+	for len(norm) > 1 && strings.HasSuffix(norm, "/") {
+		norm = strings.TrimSuffix(norm, "/")
+	}
+	return norm
+}
+
+// pruneNestedFiles 去掉重复路径，以及已被选中父目录包含的子项。
+func pruneNestedFiles(files []sftpx.RemoteFile) []sftpx.RemoteFile {
+	seen := make(map[string]bool, len(files))
+	uniq := make([]sftpx.RemoteFile, 0, len(files))
+	dirs := make([]string, 0)
+	for _, f := range files {
+		p := normSlashPath(f.Path)
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		uniq = append(uniq, f)
+		if f.Kind == sftpx.KindDir {
+			dirs = append(dirs, p)
+		}
+	}
+	if len(dirs) == 0 {
+		return uniq
+	}
+	out := make([]sftpx.RemoteFile, 0, len(uniq))
+	for _, f := range uniq {
+		p := normSlashPath(f.Path)
+		nested := false
+		for _, d := range dirs {
+			if p == d {
+				continue
+			}
+			prefix := d
+			if !strings.HasSuffix(prefix, "/") {
+				prefix += "/"
+			}
+			if strings.HasPrefix(p, prefix) {
+				nested = true
+				break
+			}
+		}
+		if !nested {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// pathAsFilename 把绝对路径转成安全的单个文件名（同名文件/文件夹下载到同一目录时使用）。
+func pathAsFilename(p string) string {
+	norm := strings.Trim(normSlashPath(p), "/")
+	norm = strings.ReplaceAll(norm, ":/", "_")
+	var b strings.Builder
+	b.Grow(len(norm))
+	for _, r := range norm {
+		switch r {
+		case '/', '\\', ':', '*', '?', '"', '<', '>', '|':
+			b.WriteByte('_')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	name := strings.Trim(b.String(), " .")
+	if name == "" {
+		return "file"
+	}
+	return name
+}
+
+func resolveDownloadTargets(files []sftpx.RemoteFile) []downloadTarget {
+	pruned := pruneNestedFiles(files)
+	counts := make(map[string]int, len(pruned))
+	for _, f := range pruned {
+		counts[strings.ToLower(f.Name)]++
+	}
+	used := make(map[string]bool, len(pruned))
+	out := make([]downloadTarget, 0, len(pruned))
+	for _, f := range pruned {
+		name := f.Name
+		if counts[strings.ToLower(name)] > 1 || name == "" {
+			name = pathAsFilename(f.Path)
+		}
+		candidate := name
+		for n := 2; used[strings.ToLower(candidate)]; n++ {
+			candidate = fmt.Sprintf("%s_%d", name, n)
+		}
+		used[strings.ToLower(candidate)] = true
+		out = append(out, downloadTarget{file: f, saveName: candidate})
+	}
+	return out
 }
