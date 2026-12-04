@@ -26,6 +26,7 @@ import { readBuffer, writeBuffer } from '../editor/editorBuffers'
 import { bindFindCloseHover } from '../editor/findCloseHover'
 import { bindMiddleScroll } from '../editor/middleScroll'
 import { mountMermaidViewport } from './mermaidViewport'
+import { mountCodeCopyButtons } from './markdownCodeCopy'
 import { useAppStore, type EditorTab } from '../stores/useAppStore'
 import { terminalFontStack } from '../theme/applyAppearance'
 
@@ -626,6 +627,7 @@ function MarkdownPreview(props: { text: string }) {
     const root = contentRef.current
     if (!root) return
     let cancelled = false
+    mountCodeCopyButtons(root)
     const blocks = Array.from(root.querySelectorAll<HTMLElement>('pre > code.language-mermaid'))
     for (const block of blocks) {
       const pre = block.parentElement

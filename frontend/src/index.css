@@ -378,8 +378,11 @@
 .markdown-body h3 {
   font-size: 1.2em;
 }
-.markdown-body :is(p, ul, ol, blockquote, pre, table) {
+.markdown-body :is(p, ul, ol, blockquote, pre, table, .md-code-block) {
   margin: 0 0 1em;
+}
+.markdown-body .md-code-block pre {
+  margin: 0;
 }
 .markdown-body :is(ul, ol) {
   padding-left: 1.8em;

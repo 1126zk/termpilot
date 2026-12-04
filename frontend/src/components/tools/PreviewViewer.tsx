@@ -7,6 +7,7 @@ import mermaid from 'mermaid'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { mountMermaidViewport } from '../mermaidViewport'
+import { mountCodeCopyButtons } from '../markdownCodeCopy'
 import { startPointerDrag } from '../flip'
 import type { ToolProps } from '../ToolsPage'
 
@@ -208,6 +209,7 @@ export function PreviewViewer(props: ToolProps) {
     }
     const source = dedent(stripFence(markdownCode))
     container.innerHTML = DOMPurify.sanitize(marked.parse(source, { async: false, gfm: true, breaks: true }))
+    mountCodeCopyButtons(container)
     const blocks = Array.from(container.querySelectorAll<HTMLElement>('pre > code.language-mermaid'))
     for (const block of blocks) {
       const pre = block.parentElement
@@ -274,9 +276,9 @@ export function PreviewViewer(props: ToolProps) {
         </div>
       </div>
       <div className="w-1 shrink-0 cursor-col-resize" onPointerDown={startSplitDrag} />
-      <div className="relative min-h-0 flex-1 overflow-y-auto bg-background">
+      <div className="relative min-h-0 flex-1 bg-background">
         {mode === 'markdown' && (
-          <div className="absolute top-2 right-2 z-10 flex items-center rounded-md border bg-card/95 shadow-sm">
+          <div className="absolute top-2 right-4 z-20 flex items-center rounded-md border bg-card/95 shadow-sm">
             <button
               type="button"
               className={modeBtn}
@@ -287,7 +289,9 @@ export function PreviewViewer(props: ToolProps) {
             </button>
           </div>
         )}
-        <div ref={containerRef} className={mode === 'markdown' ? 'markdown-body px-4 py-3' : 'relative h-full select-none'} />
+        <div className={cn('h-full', mode === 'markdown' && 'overflow-y-auto')}>
+          <div ref={containerRef} className={mode === 'markdown' ? 'markdown-body px-4 py-3' : 'relative h-full select-none'} />
+        </div>
       </div>
     </div>
   )
