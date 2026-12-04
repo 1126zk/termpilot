@@ -351,9 +351,14 @@ export function bindFullscreenWheel(host: HTMLElement, term: Terminal): () => vo
     ev.stopPropagation()
   }
   // xterm 在鼠标跟踪下把按下和松开写进程序。程序一收到就重画，选区立刻消失，链接的点击也会漏出去。
+  // 右键同样不能漏进 xterm，否则 xterm 上报右键会触发 onUserInput 清空选区，导致右键菜单读不到选区。
   const blockMouse = (ev: MouseEvent) => {
-    if (!owns() || ev.shiftKey || ev.type === 'mousemove') return
-    if (ev.button !== 0) return
+    if (!owns() || ev.type === 'mousemove') return
+    if (ev.button === 2) {
+      ev.stopPropagation()
+      return
+    }
+    if (ev.shiftKey || ev.button !== 0) return
     ev.preventDefault()
     ev.stopPropagation()
   }
