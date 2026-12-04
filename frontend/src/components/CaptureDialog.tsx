@@ -10,22 +10,30 @@ import {
 } from '@/components/ui/dialog'
 import type { CaptureDone } from '../terminal/captureView'
 
+function pngBase64ToBlob(base64: string): Blob {
+  const binary = atob(base64)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+  return new Blob([bytes], { type: 'image/png' })
+}
+
 /** 截图完成后的确认。失败时直接说明原因。可以打开文件所在目录，或把图片复制到剪贴板。 */
 export function CaptureDialog(props: { shot: CaptureDone | null; error?: string | null; onClose: () => void }) {
   const file = props.shot?.paths.at(-1) ?? ''
-  const [preview, setPreview] = useState('')
+  const [pngBase64, setPngBase64] = useState('')
+  const preview = pngBase64 ? `data:image/png;base64,${pngBase64}` : ''
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState('')
 
   useEffect(() => {
     setCopied(false)
     setError('')
-    setPreview('')
+    setPngBase64('')
     if (!file) return
     let cancelled = false
     void window.api.capture.read(file).then(
       (png) => {
-        if (!cancelled) setPreview(`data:image/png;base64,${png}`)
+        if (!cancelled) setPngBase64(png)
       },
       (e) => {
         if (!cancelled) setError(e instanceof Error ? e.message : String(e))
@@ -48,6 +56,16 @@ export function CaptureDialog(props: { shot: CaptureDone | null; error?: string 
   const copy = async () => {
     setError('')
     try {
+      const raw = pngBase64 || (await window.api.capture.read(file))
+      if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+        try {
+          await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBase64ToBlob(raw) })])
+          setCopied(true)
+          return
+        } catch {
+          // WebView 剪贴板不可用时退回系统实现
+        }
+      }
       await window.api.capture.copy(file)
       setCopied(true)
     } catch (e) {
