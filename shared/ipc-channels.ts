@@ -97,6 +97,8 @@ export const IPC = {
   termModeReply: 'term:mode-reply',
 
   appVersion: 'app:version',
+  /** 弹出系统保存框写出前端生成的导出文件（如 Mermaid 导出的 PNG / SVG） */
+  appSaveFile: 'app:save-file',
   /** main → renderer，右键打开带了一个目录，前端来取 */
   appOpenDir: 'app:open-dir',
   /** renderer → main，取走并清空待打开的目录 */

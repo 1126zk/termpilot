@@ -271,6 +271,8 @@ const api = {
   },
   app: {
     version: () => invoke<string>(IPC.appVersion, []),
+    saveFile: (name: string, dataBase64: string, ext: 'png' | 'svg') =>
+      invoke<boolean>(IPC.appSaveFile, [name, dataBase64, ext]),
     takeDir: () => invoke<string>(IPC.appTakeDir, []),
     onOpenDir: (cb: (dir: string) => void) => on(IPC.appOpenDir, cb)
   },

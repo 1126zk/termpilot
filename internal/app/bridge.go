@@ -155,6 +155,7 @@ func (b *Bridge) buildRoutes() map[string]handler {
 
 		// 应用 / 窗口
 		"app:version":         func(_ []interface{}) (interface{}, error) { return appVersion, nil },
+		"app:save-file":       a.hAppSaveFile,
 		"app:take-dir":        func(_ []interface{}) (interface{}, error) { return a.takeLaunchDir(), nil },
 		"win:minimize":        a.hWinMinimize,
 		"win:toggle-maximize": a.hWinToggleMaximize,

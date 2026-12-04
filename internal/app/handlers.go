@@ -1230,6 +1230,53 @@ func (a *App) hMcpBound(args []interface{}) (interface{}, error) {
 
 // ------------------------------------------------------------ 窗口
 
+func (a *App) hAppSaveFile(args []interface{}) (interface{}, error) {
+	name, err := argStr(args, 0)
+	if err != nil {
+		return nil, err
+	}
+	encoded, err := argStr(args, 1)
+	if err != nil {
+		return nil, err
+	}
+	ext, err := argStr(args, 2)
+	if err != nil {
+		return nil, err
+	}
+	ext = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(ext)), ".")
+	var filters []wailsRuntime.FileFilter
+	switch ext {
+	case "png":
+		filters = []wailsRuntime.FileFilter{{DisplayName: "PNG 图片 (*.png)", Pattern: "*.png"}}
+	case "svg":
+		filters = []wailsRuntime.FileFilter{{DisplayName: "SVG 矢量图 (*.svg)", Pattern: "*.svg"}}
+	default:
+		return nil, errors.New("不支持的导出格式")
+	}
+	data, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, fmt.Errorf("导出数据无效: %w", err)
+	}
+	picked, err := wailsRuntime.SaveFileDialog(a.ctx, wailsRuntime.SaveDialogOptions{
+		Title:           "导出图片",
+		DefaultFilename: name,
+		Filters:         filters,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if picked == "" {
+		return false, nil
+	}
+	if suffix := "." + ext; !strings.HasSuffix(strings.ToLower(picked), suffix) {
+		picked += suffix
+	}
+	if err := os.WriteFile(picked, data, 0o644); err != nil {
+		return nil, err
+	}
+	return true, nil
+}
+
 func (a *App) hWinMinimize(_ []interface{}) (interface{}, error) {
 	wailsRuntime.WindowMinimise(a.ctx)
 	return nil, nil
