@@ -396,7 +396,6 @@ function ImagePreview(props: { tab: EditorTab }) {
 function TextEditor(props: { tab: EditorTab }) {
   const tab = props.tab
   const setEditorDirty = useAppStore((s) => s.setEditorDirty)
-  const pinEditorTab = useAppStore((s) => s.pinEditorTab)
   const dark = useAppStore((s) => s.resolvedApp === 'dark')
   const themeId = useAppStore((s) => s.appearance.theme)
   const fontFamily = useAppStore((s) => terminalFontStack(s.appearance.terminalFont))
@@ -415,7 +414,6 @@ function TextEditor(props: { tab: EditorTab }) {
     const dirty = next !== saved
     const row = useAppStore.getState().editorTabs.find((t) => t.key === tab.key)
     if (row && row.dirty !== dirty) setEditorDirty(tab.key, dirty)
-    if (row?.preview && dirty) pinEditorTab(tab.key)
   }
 
   const load = useCallback(async (force = false) => {

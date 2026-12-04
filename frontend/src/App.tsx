@@ -37,6 +37,7 @@ export default function App() {
   const editorKeyByTerm = useAppStore((s) => s.editorKeyByTerm)
   const editorTabs = useAppStore((s) => s.editorTabs)
   const sessionSplit = useAppStore((s) => s.sessionSplit)
+  const sideTerms = useAppStore((s) => s.sideTerms)
   const stripDragTermId = useAppStore((s) => s.stripDragTermId)
   const focusPane = useAppStore((s) => s.focusPane)
 
@@ -191,8 +192,9 @@ export default function App() {
     if (!onTerminalPage || !termId) return []
     const files = editorTabs.filter((t) => t.termId === termId)
     const stored = sessionSplit[termId] ?? null
-    // 只排了标签、右边还是空的：内容仍占满，不挂分栏
-    const inner = stored && (stored.secondary.length > 0 || stripDragTermId === termId) ? stored : null
+    const hasSides = sideTerms.some((t) => t.parentId === termId)
+    // 右边空了但还有另开的终端时仍交给 SessionSplitPane：这样子标签条留着、两个终端也能正常切换
+    const inner = stored && (stored.secondary.length > 0 || hasSides || stripDragTermId === termId) ? stored : null
     const file = inner ? null : (files.find((t) => t.key === editorKeyByTerm[termId]) ?? null)
     return [{ area, termId, files, file, inner }]
   })

@@ -911,7 +911,6 @@ export function FileTree(props: {
                 clickDir(item.path)
               } else {
                 setSelected([item.path])
-                openFile(item, false)
               }
             }}
             onDoubleClick={(e) => {

@@ -34,7 +34,6 @@ export function EditorTabBar(props: { termId: string; tabs: EditorTab[]; activeK
   const closeEditorTab = useAppStore((s) => s.closeEditorTab)
   const activateEditorTab = useAppStore((s) => s.activateEditorTab)
   const setEditorReadOnly = useAppStore((s) => s.setEditorReadOnly)
-  const pinEditorTab = useAppStore((s) => s.pinEditorTab)
   const wrap = useAppStore((s) => s.editorWrap)
   const toggleEditorWrap = useAppStore((s) => s.toggleEditorWrap)
   const setNotice = useAppStore((s) => s.setNotice)
@@ -416,10 +415,20 @@ export function EditorTabBar(props: { termId: string; tabs: EditorTab[]; activeK
         className={chipClass(id, closable ? 'cursor-pointer pl-2.5 pr-1' : 'cursor-pointer px-2.5')}
         style={dragKey === id ? { transform: `translateX(${dragOffset}px)` } : undefined}
         onPointerDown={(e) => {
+          if (e.button === 1) {
+            e.preventDefault()
+            return
+          }
           if (e.button !== 0) return
           // 换边会拆掉原来的标签，松手那下 click 到不了，抑制会留下来吃掉下一次点击
           suppressClick.current = false
           startDrag(e, id)
+        }}
+        onAuxClick={(e) => {
+          if (e.button !== 1) return
+          e.preventDefault()
+          e.stopPropagation()
+          if (closable && termId) closeSideTerm(termId)
         }}
         onClick={() => activate(id)}
       >
@@ -438,6 +447,10 @@ export function EditorTabBar(props: { termId: string; tabs: EditorTab[]; activeK
               if (clickAllowed() && termId) closeSideTerm(termId)
             }}
             onPointerDown={(e) => {
+              if (e.button === 1) {
+                e.preventDefault()
+                return
+              }
               e.stopPropagation()
               suppressClick.current = false
             }}
@@ -460,15 +473,25 @@ export function EditorTabBar(props: { termId: string; tabs: EditorTab[]; activeK
         className={chipClass(tab.key, 'cursor-pointer pl-2.5 pr-1')}
         style={dragKey === tab.key ? { transform: `translateX(${dragOffset}px)` } : undefined}
         onPointerDown={(e) => {
+          if (e.button === 1) {
+            e.preventDefault()
+            return
+          }
           if (e.button !== 0) return
           suppressClick.current = false
           startDrag(e, tab.key)
+        }}
+        onAuxClick={(e) => {
+          if (e.button !== 1) return
+          e.preventDefault()
+          e.stopPropagation()
+          close(tab)
         }}
         onClick={() => activate(tab.key)}
       >
         <span className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch">
           <FileIcon name={tab.name} kind="file" />
-          <span className={cn('truncate', tab.preview && 'italic')}>{tab.name}</span>
+          <span className="truncate">{tab.name}</span>
           {tab.readOnly && <Eye className="size-3 shrink-0 opacity-70" />}
           {tab.dirty && <span className="size-2 shrink-0 rounded-full bg-current" />}
         </span>
@@ -597,10 +620,7 @@ export function EditorTabBar(props: { termId: string; tabs: EditorTab[]; activeK
           type="button"
           title={activeTab.readOnly ? '切换到编辑' : '切换到查看'}
           className={TOOL_BUTTON}
-          onClick={() => {
-            if (activeTab.readOnly) pinEditorTab(activeTab.key)
-            setEditorReadOnly(activeTab.key, !activeTab.readOnly)
-          }}
+          onClick={() => setEditorReadOnly(activeTab.key, !activeTab.readOnly)}
         >
           {activeTab.readOnly ? <FilePenLine className="size-4" /> : <Eye className="size-4" />}
           {activeTab.readOnly ? '编辑' : '查看'}

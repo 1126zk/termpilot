@@ -73,8 +73,6 @@ export interface EditorTab {
   sessionId: string | null
   path: string
   name: string
-  /** 斜体预览：再单击别的文件会替换它 */
-  preview: boolean
   dirty: boolean
   /** 查看模式：编辑器只读，Markdown 显示渲染结果 */
   readOnly: boolean
@@ -256,7 +254,6 @@ interface AppState {
   /** 切换这个终端标签看的文件，key 为 null 表示回到终端，文件标签保留 */
   activateEditorTab: (termId: string, key: string | null) => void
   setEditorDirty: (key: string, dirty: boolean) => void
-  pinEditorTab: (key: string) => void
   setSearch: (v: string) => void
   setEditing: (
     v:
@@ -422,38 +419,67 @@ function successorTerm(state: AppState, parentId: string): string | null {
 }
 
 /**
+ * 关掉文件条上某一项（终端或文件）后的分栏收尾，与 settleSessionStrip 保持同一套规则：
+ * - 整条只剩 <= 1 项时返回 null（退回单终端，不再留竖线）；
+ * - 左边空了、右边还有多项时全部留在竖线右边（primaryView 为空，focus 落在 secondary）；
+ * - 右边空了时全部留在竖线左边；
+ * - 两边都有项时各自留在原侧。
+ */
+function settleAfterRemove(
+  pane: SessionSplit,
+  order: string[],
+  secondary: string[],
+  primaryView: string,
+  secondaryView: string
+): SessionSplit | null {
+  if (order.length <= 1) return null
+  const rightSet = new Set(secondary)
+  const left = order.filter((id) => !rightSet.has(id))
+  const right = order.filter((id) => rightSet.has(id))
+  const pick = (ids: string[], current: string) => (ids.includes(current) ? current : (ids.at(-1) ?? ''))
+  if (!left.length && right.length) {
+    const prefer = pane.focus === 'primary' && right.includes(primaryView) ? primaryView : secondaryView
+    return {
+      ...pane,
+      order: right,
+      secondary: [...right],
+      primaryView: '',
+      secondaryView: pick(right, prefer),
+      focus: 'secondary'
+    }
+  }
+  if (!right.length) {
+    const prefer = pane.focus === 'secondary' && left.includes(secondaryView) ? secondaryView : primaryView
+    return {
+      ...pane,
+      order: left,
+      secondary: [],
+      primaryView: pick(left, prefer),
+      secondaryView: '',
+      focus: 'primary'
+    }
+  }
+  const nextPrimary = pick(left, primaryView)
+  const nextSecondary = pick(right, secondaryView)
+  const focus = !nextSecondary ? 'primary' : !nextPrimary ? 'secondary' : pane.focus
+  return { ...pane, order, secondary: right, primaryView: nextPrimary, secondaryView: nextSecondary, focus }
+}
+
+/**
  * 标签自己那扇终端从文件条拿掉之后的分栏。
- * 只剩一扇终端时返回 null，分栏收起。某一侧没有终端时，内容并回一栏，竖线留在标签条上。
  */
 function paneAfterClosingOwner(pane: SessionSplit, parentId: string, keepId: string): SessionSplit | null {
   const closed = termViewId(parentId)
   const mapId = (id: string) => remapStripKey(id, parentId, keepId)
   const order = stripOrder(pane).map(mapId).filter((id) => id !== closed)
   const secondary = pane.secondary.map(mapId).filter((id) => id !== closed)
-  const left = order.filter((id) => !secondary.includes(id))
-  const right = order.filter((id) => secondary.includes(id))
-  const hasTerm = (list: string[]) => list.some((id) => termIdFromView(id))
-  let primaryView = pane.primaryView === closed ? '' : mapId(pane.primaryView)
-  let secondaryView = pane.secondaryView === closed ? '' : mapId(pane.secondaryView)
-  if (!order.includes(primaryView)) {
-    primaryView = [...left].reverse().find((id) => termIdFromView(id)) ?? order.find((id) => termIdFromView(id)) ?? termViewId(keepId)
-  }
-  if (!right.includes(secondaryView)) secondaryView = [...right].reverse().find((id) => termIdFromView(id)) ?? ''
-  const others = order.some((id) => {
-    const termId = termIdFromView(id)
-    return !!termId && termId !== keepId
-  })
-  if (!others) return null
-  if (!hasTerm(left) || !hasTerm(right) || !secondary.length || !secondaryView || primaryView === secondaryView) {
-    const shown = pane.focus === 'secondary' && order.includes(secondaryView) ? secondaryView : primaryView
-    const keep = order.includes(shown) ? shown : (order.find((id) => termIdFromView(id)) ?? order[0] ?? termViewId(keepId))
-    return { ...pane, order, secondary: [], primaryView: keep, secondaryView: '', focus: 'primary' }
-  }
-  return { ...pane, order, secondary, primaryView, secondaryView }
+  const primaryView = pane.primaryView === closed ? '' : mapId(pane.primaryView)
+  const secondaryView = pane.secondaryView === closed ? '' : mapId(pane.secondaryView)
+  return settleAfterRemove(pane, order, secondary, primaryView, secondaryView)
 }
 
 /** 把一项放到焦点所在的那一侧，并保持从左到右的顺序。辅栏空了就返回 null。 */
-function assignSessionView(pane: SessionSplit, parentId: string, viewId: string, side: 'primary' | 'secondary'): SessionSplit | null {
+function assignSessionView(pane: SessionSplit, _parentId: string, viewId: string, side: 'primary' | 'secondary'): SessionSplit | null {
   const without = stripOrder(pane).filter((id) => id !== viewId)
   const stayRight = new Set(pane.secondary.filter((id) => id !== viewId))
   let secondary = pane.secondary.filter((id) => id !== viewId)
@@ -475,10 +501,10 @@ function assignSessionView(pane: SessionSplit, parentId: string, viewId: string,
     secondaryView = viewId
     if (primaryView === viewId) {
       const left = order.filter((id) => !secondary.includes(id))
-      primaryView = left.at(-1) ?? termViewId(parentId)
+      primaryView = left.at(-1) ?? ''
     }
   }
-  if (primaryView === secondaryView) return null
+  if (primaryView && primaryView === secondaryView) return null
   if (!secondary.length || !secondaryView) {
     return { ...pane, order, secondary: [], primaryView, secondaryView: '', focus: 'primary' }
   }
@@ -1507,39 +1533,23 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     const secondary = pane.secondary.filter((id) => id !== view)
     const order = stripOrder(pane).filter((id) => id !== view)
-    const left = order.filter((id) => !secondary.includes(id))
-    const right = order.filter((id) => secondary.includes(id))
-    let primaryView = pane.primaryView === view ? (left.at(-1) ?? order[0] ?? termViewId(side.parentId)) : pane.primaryView
-    let secondaryView = pane.secondaryView === view ? (right.at(-1) ?? '') : pane.secondaryView
-    const hasTerm = (list: string[]) => list.some((id) => termIdFromView(id))
-    if (!hasTerm(left) || !hasTerm(right) || !secondary.length || !secondaryView || primaryView === secondaryView) {
-      if (sideTerms.length === 0) {
-        const sessionSplit = { ...get().sessionSplit }
-        delete sessionSplit[side.parentId]
-        set({
-          sideTerms,
-          termState,
-          stripTitles,
-          sessionSplit,
-          editorKeyByTerm: editorKeyFor(get().editorKeyByTerm, side.parentId, primaryView)
-        })
-        return
-      }
-      const shown = pane.focus === 'secondary' && order.includes(secondaryView) ? secondaryView : primaryView
-      const keep = order.includes(shown) ? shown : (order.find((id) => termIdFromView(id)) ?? order[0] ?? termViewId(side.parentId))
+    const primaryView = pane.primaryView === view ? '' : pane.primaryView
+    const secondaryView = pane.secondaryView === view ? '' : pane.secondaryView
+    const next = settleAfterRemove(pane, order, secondary, primaryView, secondaryView)
+    if (!next) {
+      const sessionSplit = { ...get().sessionSplit }
+      delete sessionSplit[side.parentId]
+      const keep = order[0] ?? termViewId(side.parentId)
       set({
         sideTerms,
         termState,
         stripTitles,
-        editorKeyByTerm: editorKeyFor(get().editorKeyByTerm, side.parentId, keep),
-        sessionSplit: {
-          ...get().sessionSplit,
-          [side.parentId]: { ...pane, order, secondary: [], primaryView: keep, secondaryView: '', focus: 'primary' }
-        }
+        sessionSplit,
+        editorKeyByTerm: editorKeyFor(get().editorKeyByTerm, side.parentId, keep)
       })
       return
     }
-    const focusView = pane.focus === 'secondary' ? secondaryView : primaryView
+    const focusView = next.focus === 'secondary' ? next.secondaryView : next.primaryView
     set({
       sideTerms,
       termState,
@@ -1547,7 +1557,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       editorKeyByTerm: editorKeyFor(get().editorKeyByTerm, side.parentId, focusView),
       sessionSplit: {
         ...get().sessionSplit,
-        [side.parentId]: { ...pane, order, secondary, primaryView, secondaryView }
+        [side.parentId]: next
       }
     })
   },
@@ -1643,7 +1653,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   setRightPanelPane: (termId, pane) =>
     set({ rightPanelPaneByTerm: { ...get().rightPanelPaneByTerm, [termId]: pane } }),
-  openRemoteEditor: (termId, sessionId, file, pin = false, readOnly) => {
+  openRemoteEditor: (termId, sessionId, file, _pin = false, readOnly) => {
     const key = editorKey(termId, sessionId, file.path)
     const tabs = get().editorTabs
     const existing = tabs.find((t) => t.key === key)
@@ -1667,7 +1677,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             opsPanelTermIds
           }
         }
-        const order = stripOrder(pane).filter((id) => id !== key && keep(id))
+        const order = stripOrder(pane).filter((id) => keep(id))
         if (!order.includes(key)) order.push(key)
         const next: SessionSplit = {
           ...pane,
@@ -1683,7 +1693,25 @@ export const useAppStore = create<AppState>((set, get) => ({
           opsPanelTermIds
         }
       }
-      const primaryView = keep(pane.primaryView) ? pane.primaryView : termViewId(termId)
+      // 已在某侧打开着的文件：原地激活那一侧，不跨竖线硬拽过来
+      if (stripOrder(pane).includes(key)) {
+        const onRight = secondary.includes(key)
+        const next: SessionSplit = {
+          ...pane,
+          secondary,
+          primaryView: onRight ? pane.primaryView : key,
+          secondaryView: onRight ? key : pane.secondaryView,
+          focus: onRight ? 'secondary' : 'primary'
+        }
+        return {
+          sessionSplit: { ...get().sessionSplit, [termId]: next },
+          editorKeyByTerm: { ...get().editorKeyByTerm, [termId]: key },
+          opsPanelTermIds
+        }
+      }
+      const left = stripOrder(pane).filter((id) => keep(id) && !secondary.includes(id))
+      const primaryView =
+        left.length === 0 ? '' : pane.primaryView && left.includes(pane.primaryView) ? pane.primaryView : (left.at(-1) ?? '')
       const secondaryView = keep(pane.secondaryView) ? pane.secondaryView : (secondary.at(-1) ?? '')
       const placed = assignSessionView({ ...pane, secondary, primaryView, secondaryView }, termId, key, pane.focus)
       if (!placed) {
@@ -1702,26 +1730,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     if (existing) {
       set({
-        editorTabs: tabs.map((t) =>
-          t.key === key
-            ? { ...t, preview: pin ? false : t.preview, readOnly: readOnly ?? t.readOnly }
-            : t
-        ),
+        editorTabs: tabs.map((t) => (t.key === key ? { ...t, readOnly: readOnly ?? t.readOnly } : t)),
         ...place(tabs)
       })
       return
     }
-    let next = tabs
-    if (!pin) {
-      const preview = next.find((t) => t.termId === termId && t.preview && !t.dirty)
-      if (preview) {
-        dropBuffer(preview.key)
-        next = next.filter((t) => t.key !== preview.key)
-      }
-    }
     const editorTabs = [
-      ...next,
-      { key, termId, sessionId, path: file.path, name: file.name, preview: !pin, dirty: false, readOnly: readOnly ?? true }
+      ...tabs,
+      { key, termId, sessionId, path: file.path, name: file.name, dirty: false, readOnly: readOnly ?? true }
     ]
     set({ editorTabs, ...place(editorTabs) })
   },
@@ -1764,20 +1780,20 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     const secondary = pane.secondary.filter((id) => id !== key)
     const order = stripOrder(pane).filter((id) => id !== key)
-    const leftFile = editorTabs.filter((t) => t.termId === current.termId && !secondary.includes(t.key)).at(-1)
-    const primaryTerm = termViewId(current.termId)
-    const primaryView = pane.primaryView === key ? (leftFile?.key ?? primaryTerm) : pane.primaryView
-    const secondaryView = pane.secondaryView === key ? (secondary.at(-1) ?? '') : pane.secondaryView
-    if (!secondary.length || !secondaryView || primaryView === secondaryView) {
-      const keep = pane.primaryView === key ? primaryView : pane.primaryView
+    const primaryView = pane.primaryView === key ? '' : pane.primaryView
+    const secondaryView = pane.secondaryView === key ? '' : pane.secondaryView
+    const next = settleAfterRemove(pane, order, secondary, primaryView, secondaryView)
+    if (!next) {
+      const sessionSplit = { ...get().sessionSplit }
+      delete sessionSplit[current.termId]
+      const keep = order[0] ?? termViewId(current.termId)
       set({
         editorTabs,
-        ...releaseSideTerms(get(), current.termId),
+        sessionSplit,
         editorKeyByTerm: editorKeyFor(get().editorKeyByTerm, current.termId, keep)
       })
       return
     }
-    const next = { ...pane, order, secondary, primaryView, secondaryView }
     const shown = next.focus === 'secondary' ? next.secondaryView : next.primaryView
     set({
       editorTabs,
@@ -1793,10 +1809,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   setEditorDirty: (key, dirty) =>
     set({
       editorTabs: get().editorTabs.map((t) => (t.key === key && t.dirty !== dirty ? { ...t, dirty } : t))
-    }),
-  pinEditorTab: (key) =>
-    set({
-      editorTabs: get().editorTabs.map((t) => (t.key === key && t.preview ? { ...t, preview: false } : t))
     }),
   setSearch: (v) => set({ search: v }),
   setEditing: (v) => set({ editing: v })
