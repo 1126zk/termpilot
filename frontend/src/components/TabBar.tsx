@@ -86,7 +86,7 @@ function MenuLabel(props: { text: string }) {
 /** 自绘窗口控制按钮：运维面板和右侧栏按钮只在支持的终端页出现。 */
 function WindowControls(props: { terminalActive: boolean }) {
   const [maximized, setMaximized] = useState(false)
-  const rightPanelOpen = useAppStore((s) => s.rightPanelOpen)
+  const rightPanelTermIds = useAppStore((s) => s.rightPanelTermIds)
   const toggleRightPanel = useAppStore((s) => s.toggleRightPanel)
   const tabs = useAppStore((s) => s.tabs)
   const activeTabId = useAppStore((s) => s.activeTabId)
@@ -103,6 +103,7 @@ function WindowControls(props: { terminalActive: boolean }) {
   const activeTab = tabs.find((t) => t.id === (split ? split.primaryTab : activeTabId))
   const opsOk = props.terminalActive && activeTab?.kind === 'ssh' && activeTab.os === 'linux'
   const opsOpen = !!activeTab && opsPanelTermIds.includes(activeTab.id)
+  const rightPanelOpen = !!activeTabId && rightPanelTermIds.includes(activeTabId)
 
   return (
     <div className="flex shrink-0 items-center gap-0.5" style={noDrag}>
@@ -119,12 +120,12 @@ function WindowControls(props: { terminalActive: boolean }) {
           <Gauge className="size-4" strokeWidth={2} />
         </button>
       )}
-      {props.terminalActive && (
+      {props.terminalActive && activeTabId && (
         <button
           type="button"
           className={topBtn}
           title={rightPanelOpen ? '收起右侧面板' : '展开右侧面板'}
-          onClick={() => toggleRightPanel()}
+          onClick={() => toggleRightPanel(activeTabId)}
         >
           {rightPanelOpen ? (
             <PanelRightClose className="size-4" strokeWidth={2} />

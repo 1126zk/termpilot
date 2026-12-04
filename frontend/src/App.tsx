@@ -172,12 +172,13 @@ export default function App() {
   const toolsOpen = useAppStore((s) => s.toolsOpen)
   const [holdTools, setHoldTools] = useState(false)
   if (toolsOpen && !holdTools) setHoldTools(true)
-  const rightPanelOpen = useAppStore((s) => s.rightPanelOpen)
+  const rightPanelTermIds = useAppStore((s) => s.rightPanelTermIds)
+  const rightPanelOpen = !!activeTab && rightPanelTermIds.includes(activeTab.id)
   const settingsOpen = useAppStore((s) => s.settingsOpen)
   // 文件标签跟着终端页走，切到主机页、工具页、设置页时收起
   const onTerminalPage = !!activeTab && !hostsOpen && !toolsOpen && !settingsOpen
   const editing = useAppStore((s) => s.editing)
-  const panelOpen = Boolean(editing || (rightPanelOpen && !hostsOpen && !toolsOpen && !settingsOpen && activeTab))
+  const panelOpen = Boolean(editing || (rightPanelOpen && onTerminalPage))
   const gridRef = useRef<HTMLDivElement>(null)
 
   // a 是主栏（左 / 上），b 是辅栏（右 / 下）；不分屏时只有 a。每一栏有自己的文件标签和正在看的文件

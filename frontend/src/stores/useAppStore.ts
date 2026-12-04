@@ -115,8 +115,8 @@ interface AppState {
   /** 左右或上下分屏，null 表示不分屏 */
   split: SplitState | null
 
-  /** 右侧面板是否打开 */
-  rightPanelOpen: boolean
+  /** 已打开右侧面板的终端标签，互不影响 */
+  rightPanelTermIds: string[]
   /** 主机页是否打开。开着终端也能切回主机页，标签压在下面不关。 */
   hostsOpen: boolean
   toggleHostsOpen: () => void
@@ -125,8 +125,8 @@ interface AppState {
   toolsOpen: boolean
   toggleToolsOpen: () => void
   setToolsOpen: (open: boolean) => void
-  /** 右侧面板当前板块 */
-  rightPanelPane: RightPanelPane
+  /** 每个终端标签在右侧面板停靠的板块，缺省为文件 */
+  rightPanelPaneByTerm: Record<string, RightPanelPane>
   search: string
   /** 各终端标签下打开的文件，按 termId 归属，关终端时一起清掉 */
   editorTabs: EditorTab[]
@@ -234,10 +234,10 @@ interface AppState {
   onSftpTransfer: (e: SftpTransferEvent) => void
   dismissSftpTransfer: (sessionId: string, transferId: string) => void
 
-  toggleRightPanel: () => void
+  toggleRightPanel: (termId: string) => void
   toggleOpsPanel: (termId: string) => void
   setOpsPanelWidth: (width: number) => void
-  setRightPanelPane: (pane: RightPanelPane) => void
+  setRightPanelPane: (termId: string, pane: RightPanelPane) => void
   /** readOnly 不传时沿用已打开标签的模式，新标签默认查看 */
   openRemoteEditor: (
     termId: string,
@@ -272,11 +272,10 @@ let noticeTimer: ReturnType<typeof setTimeout> | undefined
 const bootAppearance = readCachedAppearance()
 
 /**
- * 面板内容硬性互斥：打开/切换终端时关掉编辑表单；
- * 从主机编辑面板切走时整个右侧面板一起收，终端之间切换不动面板开关。
+ * 面板内容硬性互斥：打开/切换终端时关掉主机编辑表单，不动各终端自己的右侧栏开关。
  */
-function closeOverlaysPatch(get: () => AppState): Partial<AppState> {
-  return { editing: null, ...(get().editing ? { rightPanelOpen: false } : {}) }
+function closeOverlaysPatch(): Partial<AppState> {
+  return { editing: null }
 }
 
 export type SplitDir = 'right' | 'down'
@@ -509,6 +508,15 @@ function withoutKey<T>(map: Record<string, T>, key: string): Record<string, T> {
   return next
 }
 
+/** 标签内主终端由侧终端顶替时，把按终端编号记的映射迁到新编号上 */
+function renameKey<T>(map: Record<string, T>, from: string, to: string): Record<string, T> {
+  if (from === to || !(from in map)) return map
+  const next = { ...map }
+  next[to] = next[from]!
+  delete next[from]
+  return next
+}
+
 /** 标签/备注文本清洗：压缩空白、去头尾、截断。 */
 function cleanLabel(text: string, max: number): string {
   return text.replace(/\s+/g, ' ').trim().slice(0, max)
@@ -562,12 +570,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   stripDragTermId: null,
   sideTerms: [],
   stripTitles: {},
-  rightPanelOpen: false,
+  rightPanelTermIds: [],
   opsPanelTermIds: [],
   opsPanelWidth: 440,
   hostsOpen: false,
   toolsOpen: false,
-  rightPanelPane: 'files',
+  rightPanelPaneByTerm: {},
   search: '',
   editorTabs: [],
   editorKeyByTerm: {},
@@ -786,7 +794,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setSettingsOpen: (open) =>
-    set(open ? { settingsOpen: true, hostsOpen: false, toolsOpen: false, rightPanelOpen: false, editing: null } : { settingsOpen: false }),
+    set(open ? { settingsOpen: true, hostsOpen: false, toolsOpen: false, editing: null } : { settingsOpen: false }),
 
   setNotice: (notice, sticky = false) => {
     if (noticeTimer) clearTimeout(noticeTimer)
@@ -808,7 +816,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       hostsOpen: false,
       toolsOpen: false,
       settingsOpen: false,
-      ...closeOverlaysPatch(get)
+      ...closeOverlaysPatch()
     })
     if (!fresh) {
       const existing = get().tabs.find((t) => t.sessionId === session.id && t.kind === 'ssh')
@@ -876,7 +884,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       hostsOpen: false,
       toolsOpen: false,
       settingsOpen: false,
-      ...closeOverlaysPatch(get)
+      ...closeOverlaysPatch()
     })
     window.api.term.create({
       termId: tab.id,
@@ -942,6 +950,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       return false
     })
     const editorKeyByTerm = withoutKey(get().editorKeyByTerm, tabId)
+    const rightPanelTermIds = get().rightPanelTermIds.filter((id) => id !== tabId)
+    const rightPanelPaneByTerm = withoutKey(get().rightPanelPaneByTerm, tabId)
     const opsPanelTermIds = get().opsPanelTermIds.filter((id) => id !== tabId)
     const released = releaseSideTerms({ ...get(), termState }, tabId)
     const gone = [tabId, ...get().sideTerms.filter((item) => item.parentId === tabId).map((item) => item.id)]
@@ -950,6 +960,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       termState: released.termState,
       editorTabs,
       editorKeyByTerm,
+      rightPanelTermIds,
+      rightPanelPaneByTerm,
       opsPanelTermIds,
       sessionSplit: released.sessionSplit,
       sideTerms: released.sideTerms,
@@ -971,7 +983,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       hostsOpen: false,
       toolsOpen: false,
       settingsOpen: false,
-      ...closeOverlaysPatch(get)
+      ...closeOverlaysPatch()
     })
   },
 
@@ -1021,7 +1033,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       hostsOpen: false,
       toolsOpen: false,
       settingsOpen: false,
-      ...closeOverlaysPatch(get)
+      ...closeOverlaysPatch()
     })
     set(withTabs(get, [...others, tab], tabId))
   },
@@ -1083,7 +1095,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       hostsOpen: false,
       toolsOpen: false,
       settingsOpen: false,
-      ...closeOverlaysPatch(get)
+      ...closeOverlaysPatch()
     })
     if (created) {
       window.api.term.create({
@@ -1199,6 +1211,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         : null,
       editorTabs,
       editorKeyByTerm: withoutKey(get().editorKeyByTerm, parentId),
+      rightPanelTermIds: get().rightPanelTermIds.map((id) => (id === parentId ? keepTermId : id)),
+      rightPanelPaneByTerm: renameKey(get().rightPanelPaneByTerm, parentId, keepTermId),
       opsPanelTermIds: get().opsPanelTermIds.map((id) => (id === parentId ? keepTermId : id)),
       sideTerms: get().sideTerms.filter((item) => item.parentId !== parentId),
       sessionSplit,
@@ -1441,6 +1455,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         owner.kind === 'ssh' && owner.sessionId && kept
           ? { ...get().sessionStatus, [owner.sessionId]: kept === 'error' ? 'disconnected' : kept }
           : get().sessionStatus
+      const rightPanelTermIds = get().rightPanelTermIds.map((id) => (id === termId ? keepId : id))
+      const rightPanelPaneByTerm = renameKey(get().rightPanelPaneByTerm, termId, keepId)
       let opsPanelTermIds = get().opsPanelTermIds.map((id) => (id === termId ? keepId : id))
       if (!termIdFromView(shown)) opsPanelTermIds = opsPanelTermIds.filter((id) => id !== keepId)
       set({
@@ -1457,6 +1473,8 @@ export const useAppStore = create<AppState>((set, get) => ({
           : null,
         editorTabs,
         editorKeyByTerm: editorKeyFor(withoutKey(get().editorKeyByTerm, termId), keepId, shown),
+        rightPanelTermIds,
+        rightPanelPaneByTerm,
         opsPanelTermIds,
         sideTerms: get().sideTerms.flatMap((item) => {
           if (item.parentId !== termId) return [item]
@@ -1580,8 +1598,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ transfersBySession: { ...get().transfersBySession, [sessionId]: transfers } })
   },
 
-  // 面板内容硬性互斥：开文件面板就关掉编辑表单
-  toggleRightPanel: () => set({ rightPanelOpen: !get().rightPanelOpen, editing: null }),
+  // 面板内容硬性互斥：开右侧面板就关掉编辑表单；各终端标签的展开状态独立记录
+  toggleRightPanel: (termId) => {
+    const open = get().rightPanelTermIds
+    set({
+      rightPanelTermIds: open.includes(termId) ? open.filter((id) => id !== termId) : [...open, termId],
+      editing: null
+    })
+  },
 
   // 文件盖在最上层：没分栏时，开面板把正在看的文件退到后台（标签不丢），不然面板出不来。
   // 会话分栏留着，面板只占主栏，辅栏的终端和文件不动
@@ -1601,20 +1625,21 @@ export const useAppStore = create<AppState>((set, get) => ({
   setOpsPanelWidth: (opsPanelWidth) => set({ opsPanelWidth }),
 
   toggleHostsOpen: () =>
-    get().hostsOpen ? set({ hostsOpen: false }) : set({ hostsOpen: true, toolsOpen: false, settingsOpen: false, rightPanelOpen: false, editing: null }),
+    get().hostsOpen ? set({ hostsOpen: false }) : set({ hostsOpen: true, toolsOpen: false, settingsOpen: false, editing: null }),
   setHostsOpen: (open) => {
     // 从别的页面切进来才收主机表单；已经在主机页时再点标签，不关掉正在看的表单
     const enter = open && !get().hostsOpen
-    set(open ? { hostsOpen: true, toolsOpen: false, settingsOpen: false, rightPanelOpen: false, ...(enter ? { editing: null } : {}) } : { hostsOpen: false })
+    set(open ? { hostsOpen: true, toolsOpen: false, settingsOpen: false, ...(enter ? { editing: null } : {}) } : { hostsOpen: false })
     if (open) void get().loadSessions()
   },
   toggleToolsOpen: () =>
-    get().toolsOpen ? set({ toolsOpen: false }) : set({ toolsOpen: true, hostsOpen: false, settingsOpen: false, rightPanelOpen: false, editing: null }),
+    get().toolsOpen ? set({ toolsOpen: false }) : set({ toolsOpen: true, hostsOpen: false, settingsOpen: false, editing: null }),
   setToolsOpen: (open) => {
     const enter = open && !get().toolsOpen
-    set(open ? { toolsOpen: true, hostsOpen: false, settingsOpen: false, rightPanelOpen: false, ...(enter ? { editing: null } : {}) } : { toolsOpen: false })
+    set(open ? { toolsOpen: true, hostsOpen: false, settingsOpen: false, ...(enter ? { editing: null } : {}) } : { toolsOpen: false })
   },
-  setRightPanelPane: (pane) => set({ rightPanelPane: pane }),
+  setRightPanelPane: (termId, pane) =>
+    set({ rightPanelPaneByTerm: { ...get().rightPanelPaneByTerm, [termId]: pane } }),
   openRemoteEditor: (termId, sessionId, file, pin = false, readOnly) => {
     const key = editorKey(termId, sessionId, file.path)
     const tabs = get().editorTabs
@@ -1771,8 +1796,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       editorTabs: get().editorTabs.map((t) => (t.key === key && t.preview ? { ...t, preview: false } : t))
     }),
   setSearch: (v) => set({ search: v }),
-  // 面板内容硬性互斥：打开编辑表单就关掉文件面板
-  setEditing: (v) => set(v ? { editing: v, rightPanelOpen: false } : { editing: null })
+  setEditing: (v) => set({ editing: v })
 }))
 
 /** 连接报错翻译：Go/SSH 的英文错误映射成中文写进终端，认不出的保留原文。 */

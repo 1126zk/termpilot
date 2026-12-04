@@ -11,6 +11,16 @@ import type { RemoteFile } from '../../../shared/types'
 
 /** 缩略图缓存：同一张图（路径 + 修改时间）只拉一次 */
 const thumbCache = new Map<string, string>()
+/** 图片列表缓存：按会话记住最近一次读到的列表，切回时秒出并后台静默刷新 */
+const listCache = new Map<string, RemoteFile[]>()
+
+function sameFiles(a: RemoteFile[], b: RemoteFile[]): boolean {
+  if (a.length !== b.length) return false
+  return a.every((item, i) => {
+    const other = b[i]
+    return other && item.path === other.path && item.mtime === other.mtime && item.size === other.size
+  })
+}
 
 function mimeOf(name: string): string {
   const ext = name.slice(name.lastIndexOf('.') + 1).toLowerCase()
@@ -22,38 +32,68 @@ function mimeOf(name: string): string {
  * 单击用图片查看器打开，拖到终端填入服务器上的绝对路径（给 Kimi、Claude Code 这类工具读）。
  * 只管 SSH 标签；本机终端里的工具自己能读剪贴板。
  */
-export function PastePanel() {
-  const tab = useAppStore((s) => s.tabs.find((t) => t.id === s.activeTabId) ?? null)
+export function PastePanel(props: { tabId?: string | null }) {
+  const tab = useAppStore((s) => {
+    const id = props.tabId !== undefined ? props.tabId : s.activeTabId
+    return s.tabs.find((t) => t.id === id) ?? null
+  })
   const openRemoteEditor = useAppStore((s) => s.openRemoteEditor)
   const setNotice = useAppStore((s) => s.setNotice)
   const sessionId = tab?.kind === 'ssh' ? tab.sessionId : null
-  const [files, setFiles] = useState<RemoteFile[]>([])
-  const [loading, setLoading] = useState(false)
+  const cached = sessionId ? listCache.get(sessionId) : undefined
+  const [loaded, setLoaded] = useState<{ sessionId: string | null; files: RemoteFile[] }>(() => ({
+    sessionId,
+    files: cached ?? []
+  }))
+  const files = loaded.sessionId === sessionId ? loaded.files : (cached ?? [])
+  const [loading, setLoading] = useState(() => Boolean(sessionId && !cached))
+  const reading = loading || Boolean(sessionId && !cached)
   const [uploading, setUploading] = useState(false)
   const [clearing, setClearing] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
   // 打开时和上传后各列一次目录，慢的那次后回来不能把新列表盖掉，只认最后一次
   const loadSeq = useRef(0)
 
-  const load = useCallback(async () => {
-    const seq = ++loadSeq.current
-    if (!sessionId) return setFiles([])
-    setLoading(true)
-    try {
-      const listed = await window.api.sftp.list(sessionId, PASTE_DIR)
-      if (seq !== loadSeq.current) return
-      setFiles(listed.entries.filter((f) => f.kind === 'file' && isImage(f.name)).sort((a, b) => b.mtime - a.mtime))
-    } catch {
-      // 还没传过图时目录不存在，当空列表
-      if (seq === loadSeq.current) setFiles([])
-    } finally {
-      if (seq === loadSeq.current) setLoading(false)
-    }
-  }, [sessionId])
+  const load = useCallback(
+    async (silent = false) => {
+      const seq = ++loadSeq.current
+      if (!sessionId) {
+        setLoaded({ sessionId: null, files: [] })
+        setLoading(false)
+        return
+      }
+      if (!silent) setLoading(true)
+      try {
+        const listed = await window.api.sftp.list(sessionId, PASTE_DIR)
+        if (seq !== loadSeq.current) return
+        const next = listed.entries
+          .filter((f) => f.kind === 'file' && isImage(f.name))
+          .sort((a, b) => b.mtime - a.mtime)
+        const prev = listCache.get(sessionId)
+        listCache.set(sessionId, next)
+        setLoaded((cur) =>
+          cur.sessionId === sessionId && prev && sameFiles(cur.files, next) ? cur : { sessionId, files: next }
+        )
+      } catch {
+        // 还没传过图时目录不存在，当空列表
+        if (seq === loadSeq.current) {
+          listCache.set(sessionId, [])
+          setLoaded({ sessionId, files: [] })
+        }
+      } finally {
+        if (seq === loadSeq.current && !silent) setLoading(false)
+      }
+    },
+    [sessionId]
+  )
 
-  useEffect(() => void load(), [load])
+  useEffect(() => {
+    const hit = Boolean(sessionId && listCache.has(sessionId))
+    if (hit) setLoading(false)
+    void load(hit)
+  }, [load, sessionId])
   // 终端里按 Alt+V 传了图，这一栏开着就跟着刷新
-  useEffect(() => onPasteSaved((id) => id === sessionId && void load()), [load, sessionId])
+  useEffect(() => onPasteSaved((id) => id === sessionId && void load(true)), [load, sessionId])
   // 打开这一栏时把焦点放进来，直接按 Ctrl+V 就能传。只在打开时抢一次，
   // 切标签、点分屏另一栏时不能把终端的焦点抢走
   useEffect(() => {
@@ -86,7 +126,7 @@ export function PastePanel() {
     if (!sessionId) return
     try {
       await window.api.sftp.remove(sessionId, file.path, 'file')
-      await load()
+      await load(true)
     } catch (error) {
       setNotice(error instanceof Error ? error.message : String(error))
     }
@@ -100,7 +140,7 @@ export function PastePanel() {
         files.map((file) => window.api.sftp.remove(sessionId, file.path, 'file'))
       )
       const failed = results.filter((result) => result.status === 'rejected').length
-      await load()
+      await load(true)
       setNotice(failed ? `${failed} 张图片删除失败` : '已清理所有图片')
     } finally {
       setClearing(false)
@@ -147,10 +187,10 @@ export function PastePanel() {
           size="sm"
           className="h-7 px-2"
           title="刷新"
-          disabled={loading || clearing}
+          disabled={reading || clearing}
           onClick={() => void load()}
         >
-          <RefreshCw className={cn('size-3.5', loading && 'animate-spin')} />
+          <RefreshCw className={cn('size-3.5', reading && 'animate-spin')} />
         </Button>
         <Button
           variant="ghost"
@@ -166,12 +206,12 @@ export function PastePanel() {
       <ScrollArea className="min-h-0 flex-1">
         {files.length === 0 ? (
           <p className="px-3 py-6 text-center text-sm leading-5 text-muted-foreground">
-            {loading ? '正在读取…' : '传过的图片会列在这里，拖到终端就填入路径'}
+            {reading ? '正在读取…' : '传过的图片会列在这里，拖到终端就填入路径'}
           </p>
         ) : (
           <div className="grid grid-cols-2 gap-2 px-2 pb-2">
             {files.map((file) => (
-              <div key={file.path} className="group relative">
+              <div key={`${sessionId}:${file.path}`} className="group relative">
                 <button
                   type="button"
                   draggable
