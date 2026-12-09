@@ -109,13 +109,15 @@ type fakeTerminal struct {
 	statusErr  error
 	onInput    func(termID, data string)
 	subs       map[string][]func([]byte)
+	resizeSubs map[string][]func(int, int)
 }
 
 func newFakeTerminal() *fakeTerminal {
 	return &fakeTerminal{
-		inputs: map[string][]string{},
-		labels: map[string]string{},
-		subs:   map[string][]func([]byte){},
+		inputs:     map[string][]string{},
+		labels:     map[string]string{},
+		subs:       map[string][]func([]byte){},
+		resizeSubs: map[string][]func(int, int){},
 	}
 }
 
@@ -162,12 +164,16 @@ func (f *fakeTerminal) ExecCommand(termID, command string, timeout time.Duration
 	return f.execResult, nil
 }
 
-func (f *fakeTerminal) SubscribeOutput(termID string, onData func(data []byte), _ func(cols, rows int)) func() {
+func (f *fakeTerminal) SubscribeOutput(termID string, onData func(data []byte), onResize func(cols, rows int)) func() {
 	f.subs[termID] = append(f.subs[termID], onData)
+	f.resizeSubs[termID] = append(f.resizeSubs[termID], onResize)
 	idx := len(f.subs[termID]) - 1
 	return func() {
 		if idx < len(f.subs[termID]) {
 			f.subs[termID][idx] = nil
+		}
+		if idx < len(f.resizeSubs[termID]) {
+			f.resizeSubs[termID][idx] = nil
 		}
 	}
 }
@@ -176,6 +182,14 @@ func (f *fakeTerminal) emitOutput(termID string, data string) {
 	for _, fn := range f.subs[termID] {
 		if fn != nil {
 			fn([]byte(data))
+		}
+	}
+}
+
+func (f *fakeTerminal) emitResize(termID string, cols, rows int) {
+	for _, fn := range f.resizeSubs[termID] {
+		if fn != nil {
+			fn(cols, rows)
 		}
 	}
 }

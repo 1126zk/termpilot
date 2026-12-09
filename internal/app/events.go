@@ -270,6 +270,9 @@ func (a *App) hRecordSnapshotReply(args []interface{}) (interface{}, error) {
 }
 
 func (a *App) recordRender(ctx context.Context, job mcpx.RecordRenderJob, dest string) error {
+	if strings.TrimSpace(job.ID) == "" {
+		job.ID = newRequestID()
+	}
 	part := dest + ".part"
 	file, err := os.Create(part)
 	if err != nil {

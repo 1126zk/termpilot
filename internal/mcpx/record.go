@@ -135,6 +135,7 @@ type recSession struct {
 	id           string
 	termID       string
 	overlay      string
+	prompt       string
 	snapshot     RecordSnapshot
 	unsub        func()
 	events       []recEvent
@@ -150,7 +151,12 @@ type recSession struct {
 	foreground   bool
 	stepping     bool
 	failed       string
-	capped       bool
+	stepCapped   bool
+	full         bool
+	lastCols     int
+	lastRows     int
+	pendingCols  int
+	pendingRows  int
 }
 
 // typeDelay 按字数给打字机节奏。短命令每个字停得更久，长命令整段压进大约两秒。
@@ -162,10 +168,11 @@ func typeDelay(n int) time.Duration {
 	if total > 2200 {
 		total = 2200
 	}
-	if total < 480 {
-		total = 480
+	per := total / n
+	if per < 1 {
+		per = 1
 	}
-	return time.Duration(total/n) * time.Millisecond
+	return time.Duration(per) * time.Millisecond
 }
 
 func (s *Service) recordStart(ctx context.Context, raw map[string]any) (string, error) {
@@ -215,7 +222,10 @@ func (s *Service) recordStart(ctx context.Context, raw map[string]any) (string, 
 		id:       id,
 		termID:   termID,
 		overlay:  overlay,
+		prompt:   s.promptLine(termID),
 		snapshot: snap,
+		lastCols: snap.Cols,
+		lastRows: snap.Rows,
 	}
 
 	s.recMu.Lock()
@@ -265,10 +275,8 @@ func (s *Service) recordStep(ctx context.Context, raw map[string]any) (string, e
 		return "", errors.New("上一条还在录")
 	}
 	sess.stepping = true
-	sess.capped = false
-	sess.stepOutputMs = 0
 	foreground := sess.foreground
-	eventsBefore := len(sess.events)
+	rawBytesBefore := sess.rawBytes
 	sess.mu.Unlock()
 	defer func() {
 		sess.disarm()
@@ -284,20 +292,24 @@ func (s *Service) recordStep(ctx context.Context, raw map[string]any) (string, e
 	if script == "" {
 		return "", errors.New("命令是空的")
 	}
+
 	sess.mu.Lock()
-	sess.step++
-	step := sess.step
+	sess.stepCapped = false
+	sess.stepOutputMs = 0
+	nextStep := sess.step + 1
+	savedPrompt := sess.prompt
 	sess.mu.Unlock()
 
 	if foreground {
 		sess.arm(recordBetweenStepMs, "type", "live")
 		s.deps.Terminal.Input(termID, "\x03")
-		back, err := s.waitShell(ctx, termID, s.promptLine(termID), false, false, sess)
+		// 前台命令还在跑时，当前末行是它的输出而非提示符；必须拿之前记下的 shell 提示符比对。
+		back, err := s.waitShell(ctx, termID, savedPrompt, false, false, sess)
 		if err != nil {
 			return "", err
 		}
 		if !back {
-			msg := fmt.Sprintf("停在第 %d 条：Ctrl+C 后提示符没有回来", step)
+			msg := fmt.Sprintf("停在第 %d 条：Ctrl+C 后提示符没有回来", nextStep)
 			s.fail(sess, msg)
 			return "", fmt.Errorf("%s。调用 term_record_finish 拿走已经录成的片段", msg)
 		}
@@ -305,6 +317,11 @@ func (s *Service) recordStep(ctx context.Context, raw map[string]any) (string, e
 		sess.foreground = false
 		sess.mu.Unlock()
 	}
+
+	sess.mu.Lock()
+	sess.step++
+	step := sess.step
+	sess.mu.Unlock()
 
 	caption := recordCaption(sess.overlay, command, meaning)
 	if foreground {
@@ -325,6 +342,11 @@ func (s *Service) recordStep(ctx context.Context, raw map[string]any) (string, e
 	}
 
 	before := s.promptLine(termID)
+	if before != "" {
+		sess.mu.Lock()
+		sess.prompt = before
+		sess.mu.Unlock()
+	}
 	if err := s.typeText(ctx, termID, script, func() {
 		sess.setPhase("output", "live")
 	}); err != nil {
@@ -339,14 +361,20 @@ func (s *Service) recordStep(ctx context.Context, raw map[string]any) (string, e
 
 	sess.mu.Lock()
 	sess.foreground = !finished
-	got := len(sess.events) - eventsBefore
+	gotBytes := sess.rawBytes - rawBytesBefore
+	full := sess.full
 	sess.mu.Unlock()
+	if full {
+		s.fail(sess, "录制内容已达上限")
+	}
 
 	head := "已录一段。命令已结束。"
 	if !finished {
 		head = "已录一段。命令还在跑，下一条开始前会先按 Ctrl+C。"
 	}
-	if got <= 0 {
+	if full {
+		head += "\n录制内容已达上限，请调用 term_record_finish 合成已录片段。"
+	} else if gotBytes <= 0 {
 		head += "\n这一段没有录到终端输出。"
 	}
 	tail, err := s.deps.Terminal.ReadTail(termID, 8000)
@@ -365,13 +393,18 @@ func (s *Service) recordFinish(ctx context.Context, raw map[string]any) (string,
 	if err != nil {
 		return "", err
 	}
-	termID, err := s.requireTerm(key)
-	if err != nil {
-		return "", err
-	}
-	sess := s.sessionByTerm(termID)
+	// 终端标签中途被关掉时，若会话还在，仍允许 finish 把已录片段导出来并顺手回收会话。
+	sess := s.sessionByTerm(key)
+	termID := key
 	if sess == nil {
-		return "", errors.New("这扇终端没有在录。先 term_record_start")
+		termID, err = s.requireTerm(key)
+		if err != nil {
+			return "", err
+		}
+		sess = s.sessionByTerm(termID)
+		if sess == nil {
+			return "", errors.New("这扇终端没有在录。先 term_record_start")
+		}
 	}
 	if s.deps.RecordRender == nil {
 		return "", errors.New("窗口不可用，无法合成视频")
@@ -388,7 +421,6 @@ func (s *Service) recordFinish(ctx context.Context, raw map[string]any) (string,
 	failed := sess.failed
 	steps := sess.step
 	snap := sess.snapshot
-	id := sess.id
 	sess.mu.Unlock()
 
 	if len(events) == 0 {
@@ -403,8 +435,9 @@ func (s *Service) recordFinish(ctx context.Context, raw map[string]any) (string,
 	}
 	name := fmt.Sprintf("%s-%s.mp4", termID, time.Now().Format("20060102-150405"))
 	dest := filepath.Join(s.deps.RecordDir, name)
+	// 每次渲染用独立的请求 ID，防止超时重试时旧任务的 chunk/reply 串写到新任务。
 	job := RecordRenderJob{
-		ID:       id,
+		ID:       uuid.NewString(),
 		Snapshot: snap,
 		Events:   events,
 		TotalMs:  totalMs,
@@ -434,11 +467,11 @@ func (sess *recSession) onOutput(data []byte) {
 	}
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	if !sess.armed || sess.capped {
+	if !sess.armed || sess.stepCapped || sess.full {
 		return
 	}
 	if sess.rawBytes+len(data) > recordMaxBytes || len(sess.events) >= recordMaxEvents {
-		sess.capped = true
+		sess.full = true
 		return
 	}
 	now := recordNow()
@@ -463,7 +496,7 @@ func (sess *recSession) onOutput(data []byte) {
 	if sess.phase == "output" {
 		sess.stepOutputMs += dt
 		if sess.stepOutputMs >= recordOutputCapMs {
-			sess.capped = true
+			sess.stepCapped = true
 		}
 	}
 	atMs := int(math.Round(sess.virtualMs))
@@ -487,9 +520,25 @@ func (sess *recSession) onResize(cols, rows int) {
 	}
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	if !sess.armed || sess.capped || len(sess.events) >= recordMaxEvents {
+	if sess.full {
 		return
 	}
+	if !sess.armed || sess.stepCapped {
+		// 思考期或单步封顶后发生的尺寸变化先记下，下一条开始录制时补发，避免离屏终端与真实 PTY 行列失配。
+		sess.pendingCols = cols
+		sess.pendingRows = rows
+		return
+	}
+	if len(sess.events) >= recordMaxEvents {
+		return
+	}
+	if cols == sess.lastCols && rows == sess.lastRows {
+		return
+	}
+	sess.lastCols = cols
+	sess.lastRows = rows
+	sess.pendingCols = 0
+	sess.pendingRows = 0
 	atMs := int(math.Round(sess.virtualMs))
 	sess.events = append(sess.events, recEvent{atMs: atMs, kind: "r", cols: cols, rows: rows})
 }
@@ -500,6 +549,18 @@ func (sess *recSession) arm(advanceMs float64, phase, pace string) {
 	sess.phase = phase
 	sess.pace = pace
 	sess.lastWall = recordNow()
+	if !sess.full && sess.pendingCols >= 2 && sess.pendingRows >= 1 &&
+		(sess.pendingCols != sess.lastCols || sess.pendingRows != sess.lastRows) &&
+		len(sess.events) < recordMaxEvents {
+		atMs := int(math.Round(sess.virtualMs))
+		sess.events = append(sess.events, recEvent{
+			atMs: atMs, kind: "r", cols: sess.pendingCols, rows: sess.pendingRows,
+		})
+		sess.lastCols = sess.pendingCols
+		sess.lastRows = sess.pendingRows
+		sess.pendingCols = 0
+		sess.pendingRows = 0
+	}
 	sess.armed = true
 	sess.mu.Unlock()
 }
@@ -669,7 +730,7 @@ func (s *Service) waitShell(ctx context.Context, termID, before string, honorCap
 func (s *Service) capped(sess *recSession) bool {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	return sess.capped
+	return sess.stepCapped || sess.full
 }
 
 func (s *Service) fail(sess *recSession, msg string) {

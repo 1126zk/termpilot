@@ -71,6 +71,12 @@ export function readLiveDevice(term: Terminal): DeviceMetrics | null {
   return liveDevice(term)
 }
 
+/** 终端是否通过 DECTCEM（\x1b[?25l）隐藏了光标。 */
+export function isCursorHidden(term: Terminal): boolean {
+  const core = (term as { _core?: { coreService?: { isCursorHidden?: boolean } } })._core
+  return Boolean(core?.coreService?.isCursorHidden)
+}
+
 /**
  * 离屏多帧渲染器：跨帧复用画布与字形缓存，按真实高清像素绘制并保证偶数宽高（H.264 要求）。
  */
@@ -82,8 +88,7 @@ export class TerminalFramePainter {
   private readonly masks = new Map<string, HTMLCanvasElement>()
   private readonly device: DeviceCells
   private readonly look: ComposeLook
-  private readonly padX: number
-  private readonly padY: number
+  private readonly pad: number
   private readonly fallbackFg: [number, number, number, number]
   private readonly fallbackBg: [number, number, number, number]
   private readonly fallbackBgCss: string
@@ -100,13 +105,11 @@ export class TerminalFramePainter {
       theme: opts.theme
     }
     this.device = resolveDevice(opts, dpr)
-    const pad = Math.round(10 * dpr)
+    this.pad = Math.round(10 * dpr)
     const contentW = this.device.cellW * cols
     const contentH = this.device.cellH * rows
-    this.width = alignEven(contentW + pad * 2)
-    this.height = alignEven(contentH + pad * 2)
-    this.padX = Math.floor((this.width - contentW) / 2)
-    this.padY = Math.floor((this.height - contentH) / 2)
+    this.width = alignEven(contentW + this.pad * 2)
+    this.height = alignEven(contentH + this.pad * 2)
 
     this.canvas = document.createElement('canvas')
     this.canvas.width = this.width
@@ -126,18 +129,41 @@ export class TerminalFramePainter {
     const start = buffer.baseY
     const rows = Math.max(1, term.rows)
     const cols = Math.max(2, term.cols)
+    const curW = this.device.cellW * cols
+    const curH = this.device.cellH * rows
+    const availW = Math.max(1, this.width - this.pad * 2)
+    const availH = Math.max(1, this.height - this.pad * 2)
 
-    ctx.imageSmoothingEnabled = false
     ctx.fillStyle = this.fallbackBgCss
     ctx.fillRect(0, 0, this.width, this.height)
 
-    paintBufferCells(ctx, term, start, rows, cols, this.look, this.device, this.masks, {
-      offsetX: this.padX,
-      offsetY: this.padY,
-      showCursor: opts.showCursor,
-      fallbackFg: this.fallbackFg,
-      fallbackBg: this.fallbackBg
-    })
+    if (curW <= availW && curH <= availH) {
+      ctx.imageSmoothingEnabled = false
+      paintBufferCells(ctx, term, start, rows, cols, this.look, this.device, this.masks, {
+        offsetX: Math.floor((this.width - curW) / 2),
+        offsetY: Math.floor((this.height - curH) / 2),
+        showCursor: opts.showCursor,
+        fallbackFg: this.fallbackFg,
+        fallbackBg: this.fallbackBg
+      })
+    } else {
+      // 录制途中窗口被拉大时，等比缩放进固定画布，避免右侧和底部被裁掉。
+      const scale = Math.min(availW / curW, availH / curH)
+      const drawX = Math.floor((this.width - curW * scale) / 2)
+      const drawY = Math.floor((this.height - curH * scale) / 2)
+      ctx.save()
+      ctx.translate(drawX, drawY)
+      ctx.scale(scale, scale)
+      ctx.imageSmoothingEnabled = true
+      paintBufferCells(ctx, term, start, rows, cols, this.look, this.device, this.masks, {
+        offsetX: 0,
+        offsetY: 0,
+        showCursor: opts.showCursor,
+        fallbackFg: this.fallbackFg,
+        fallbackBg: this.fallbackBg
+      })
+      ctx.restore()
+    }
 
     if (this.masks.size > GLYPH_CACHE_LIMIT) {
       this.masks.clear()
@@ -204,7 +230,8 @@ function paintBufferCells(
   const cursorLine = buffer.baseY + buffer.cursorY
   const cursorX = buffer.cursorX
   const cell = buffer.getNullCell()
-  const { offsetX, offsetY, showCursor, fallbackFg, fallbackBg } = extra
+  const { offsetX, offsetY, fallbackFg, fallbackBg } = extra
+  const showCursor = extra.showCursor && !isCursorHidden(term)
 
   for (let row = 0; row < rows; row += 1) {
     const line = buffer.getLine(start + row)
@@ -219,7 +246,9 @@ function paintBufferCells(
       const bg = cursor
         ? parseColor(theme.cursor ?? '') ?? fallbackFg
         : cellColor(theme, current, false, fallbackFg, fallbackBg)
-      if (!cursor && current.isDim()) fg = [fg[0] * 0.5, fg[1] * 0.5, fg[2] * 0.5, 1]
+      if (!cursor && current.isDim()) {
+        fg = [(fg[0] + bg[0]) * 0.5, (fg[1] + bg[1]) * 0.5, (fg[2] + bg[2]) * 0.5, 1]
+      }
       const x = offsetX + col * device.cellW
       const y = offsetY + row * device.cellH
       const w = span * device.cellW

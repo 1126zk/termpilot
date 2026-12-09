@@ -2,7 +2,7 @@ import { Terminal, type ITheme, type ITerminalOptions } from '@xterm/xterm'
 import { UnicodeGraphemesAddon } from '@xterm/addon-unicode-graphemes'
 import { ArrayBufferTarget, Muxer } from 'mp4-muxer'
 import type { RecordRenderJob, RecordSnapshotReq } from '../../../shared/types'
-import { TerminalFramePainter } from './composeGl'
+import { isCursorHidden, TerminalFramePainter } from './composeGl'
 import { terminalPool } from './TerminalPool'
 
 const CHUNK_BYTES = 512 * 1024
@@ -153,7 +153,7 @@ async function renderJobToMp4(job: RecordRenderJob): Promise<Uint8Array> {
     const events = job.events ?? []
     let eventIdx = 0
     let caption = ''
-    let lastActivityMs = -1000
+    let lastActivityMs = 0
     let renderedOnce = false
     let lastCursorVisible = true
 
@@ -193,7 +193,8 @@ async function renderJobToMp4(job: RecordRenderJob): Promise<Uint8Array> {
       await flushBytes()
 
       const idleMs = tMs - lastActivityMs
-      const showCursor = idleMs < 550 ? true : Math.floor((idleMs - 550) / 530) % 2 === 1
+      const showCursor =
+        !isCursorHidden(term) && (idleMs < 550 ? true : Math.floor((idleMs - 550) / 530) % 2 === 1)
 
       if (!renderedOnce || dirty || showCursor !== lastCursorVisible) {
         painter.paint(term, { showCursor, caption })
@@ -320,12 +321,17 @@ function writeTerm(term: Terminal, data: string | Uint8Array): Promise<void> {
 
 function waitDequeue(encoder: VideoEncoder): Promise<void> {
   return new Promise((resolve) => {
+    let timer: ReturnType<typeof setTimeout> | undefined
     const done = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        timer = undefined
+      }
       encoder.removeEventListener('dequeue', done)
       resolve()
     }
     encoder.addEventListener('dequeue', done, { once: true })
-    setTimeout(done, 50)
+    timer = setTimeout(done, 50)
   })
 }
 
