@@ -9,18 +9,35 @@ export interface ComposeLook {
   theme: ITheme
 }
 
-/**
- * xterm WebGL 渲染器里的设备像素格子。
- * 见 addon-webgl WebglRenderer._updateDimensions。
- */
-interface DeviceCells {
+export interface DeviceMetrics {
   cellW: number
   cellH: number
   charH: number
   charLeft: number
   charTop: number
+}
+
+interface DeviceCells extends DeviceMetrics {
   dpr: number
 }
+
+export interface FramePainterOptions {
+  cols: number
+  rows: number
+  cellWidth: number
+  cellHeight: number
+  dpr: number
+  fontFamily: string
+  fontSize: number
+  lineHeight: number
+  fontWeight?: string
+  fontWeightBold?: string
+  letterSpacing?: number
+  theme: ITheme
+  device?: DeviceMetrics
+}
+
+const GLYPH_CACHE_LIMIT = 6000
 
 const ANSI16 = [
   'black',
@@ -49,8 +66,89 @@ export function composeTerminalRange(term: Terminal, start: number, end: number,
   return url.slice(comma + 1)
 }
 
-/** 和 composeTerminalRange 同一张图，留给录制逐帧画角标。行号含首不含尾。 */
-export function composeTerminalCanvas(
+/** 读取 live WebGL 渲染器的设备像素格子尺寸，供离线录屏 1:1 复刻清晰度。 */
+export function readLiveDevice(term: Terminal): DeviceMetrics | null {
+  return liveDevice(term)
+}
+
+/**
+ * 离屏多帧渲染器：跨帧复用画布与字形缓存，按真实高清像素绘制并保证偶数宽高（H.264 要求）。
+ */
+export class TerminalFramePainter {
+  readonly canvas: HTMLCanvasElement
+  readonly width: number
+  readonly height: number
+  private readonly ctx: CanvasRenderingContext2D
+  private readonly masks = new Map<string, HTMLCanvasElement>()
+  private readonly device: DeviceCells
+  private readonly look: ComposeLook
+  private readonly padX: number
+  private readonly padY: number
+  private readonly fallbackFg: [number, number, number, number]
+  private readonly fallbackBg: [number, number, number, number]
+  private readonly fallbackBgCss: string
+
+  constructor(opts: FramePainterOptions) {
+    const dpr = opts.dpr > 0 ? opts.dpr : 1
+    const cols = Math.max(2, opts.cols)
+    const rows = Math.max(1, opts.rows)
+    this.look = {
+      cellWidth: opts.cellWidth,
+      cellHeight: opts.cellHeight,
+      fontFamily: opts.fontFamily,
+      fontSize: opts.fontSize,
+      theme: opts.theme
+    }
+    this.device = resolveDevice(opts, dpr)
+    const pad = Math.round(10 * dpr)
+    const contentW = this.device.cellW * cols
+    const contentH = this.device.cellH * rows
+    this.width = alignEven(contentW + pad * 2)
+    this.height = alignEven(contentH + pad * 2)
+    this.padX = Math.floor((this.width - contentW) / 2)
+    this.padY = Math.floor((this.height - contentH) / 2)
+
+    this.canvas = document.createElement('canvas')
+    this.canvas.width = this.width
+    this.canvas.height = this.height
+    const ctx = this.canvas.getContext('2d')
+    if (!ctx) throw new Error('离屏画布创建失败')
+    this.ctx = ctx
+
+    this.fallbackFg = parseColor(opts.theme.foreground ?? '') ?? [0.83, 0.83, 0.83, 1]
+    this.fallbackBg = parseColor(opts.theme.background ?? '') ?? [0.12, 0.12, 0.12, 1]
+    this.fallbackBgCss = css(this.fallbackBg)
+  }
+
+  paint(term: Terminal, opts: { showCursor: boolean; caption: string }): void {
+    const ctx = this.ctx
+    const buffer = term.buffer.active
+    const start = buffer.baseY
+    const rows = Math.max(1, term.rows)
+    const cols = Math.max(2, term.cols)
+
+    ctx.imageSmoothingEnabled = false
+    ctx.fillStyle = this.fallbackBgCss
+    ctx.fillRect(0, 0, this.width, this.height)
+
+    paintBufferCells(ctx, term, start, rows, cols, this.look, this.device, this.masks, {
+      offsetX: this.padX,
+      offsetY: this.padY,
+      showCursor: opts.showCursor,
+      fallbackFg: this.fallbackFg,
+      fallbackBg: this.fallbackBg
+    })
+
+    if (this.masks.size > GLYPH_CACHE_LIMIT) {
+      this.masks.clear()
+    }
+    if (opts.caption) {
+      drawCaptionBadge(ctx, this.width, this.device.dpr, opts.caption)
+    }
+  }
+}
+
+function composeTerminalCanvas(
   term: Terminal,
   start: number,
   end: number,
@@ -68,14 +166,45 @@ export function composeTerminalCanvas(
   const masks = new Map<string, HTMLCanvasElement>()
 
   const theme = look.theme
-  const buffer = term.buffer.active
-  const cursorLine = buffer.baseY + buffer.cursorY
-  const cursorX = buffer.cursorX
-  const cell = buffer.getNullCell()
   const fallbackFg = parseColor(theme.foreground ?? '') ?? [0.83, 0.83, 0.83, 1]
   const fallbackBg = parseColor(theme.background ?? '') ?? [0.12, 0.12, 0.12, 1]
   ctx.fillStyle = css(fallbackBg)
   ctx.fillRect(0, 0, canvas.width, canvas.height)
+
+  paintBufferCells(ctx, term, start, rows, cols, look, device, masks, {
+    offsetX: 0,
+    offsetY: 0,
+    showCursor: true,
+    fallbackFg,
+    fallbackBg
+  })
+
+  return canvas
+}
+
+function paintBufferCells(
+  ctx: CanvasRenderingContext2D,
+  term: Terminal,
+  start: number,
+  rows: number,
+  cols: number,
+  look: ComposeLook,
+  device: DeviceCells,
+  masks: Map<string, HTMLCanvasElement>,
+  extra: {
+    offsetX: number
+    offsetY: number
+    showCursor: boolean
+    fallbackFg: [number, number, number, number]
+    fallbackBg: [number, number, number, number]
+  }
+): void {
+  const theme = look.theme
+  const buffer = term.buffer.active
+  const cursorLine = buffer.baseY + buffer.cursorY
+  const cursorX = buffer.cursorX
+  const cell = buffer.getNullCell()
+  const { offsetX, offsetY, showCursor, fallbackFg, fallbackBg } = extra
 
   for (let row = 0; row < rows; row += 1) {
     const line = buffer.getLine(start + row)
@@ -83,12 +212,16 @@ export function composeTerminalCanvas(
       const current = line?.getCell(col, cell)
       if (!current || current.getWidth() === 0) continue
       const span = Math.max(1, current.getWidth())
-      const cursor = start + row === cursorLine && col === cursorX
-      let fg = cursor ? parseColor(theme.cursorAccent ?? '') ?? fallbackFg : cellColor(theme, current, true, fallbackFg, fallbackBg)
-      const bg = cursor ? parseColor(theme.cursor ?? '') ?? fallbackBg : cellColor(theme, current, false, fallbackFg, fallbackBg)
+      const cursor = showCursor && start + row === cursorLine && col === cursorX
+      let fg = cursor
+        ? parseColor(theme.cursorAccent ?? '') ?? fallbackBg
+        : cellColor(theme, current, true, fallbackFg, fallbackBg)
+      const bg = cursor
+        ? parseColor(theme.cursor ?? '') ?? fallbackFg
+        : cellColor(theme, current, false, fallbackFg, fallbackBg)
       if (!cursor && current.isDim()) fg = [fg[0] * 0.5, fg[1] * 0.5, fg[2] * 0.5, 1]
-      const x = col * device.cellW
-      const y = row * device.cellH
+      const x = offsetX + col * device.cellW
+      const y = offsetY + row * device.cellH
       const w = span * device.cellW
       ctx.fillStyle = css(bg)
       ctx.fillRect(x, y, w, device.cellH)
@@ -129,8 +262,75 @@ export function composeTerminalCanvas(
       ctx.restore()
     }
   }
+}
 
-  return canvas
+function drawCaptionBadge(ctx: CanvasRenderingContext2D, canvasW: number, dpr: number, caption: string): void {
+  const text = caption.trim()
+  if (!text) return
+  ctx.save()
+  ctx.imageSmoothingEnabled = true
+  const fontPx = Math.round(14 * dpr)
+  const padX = Math.round(12 * dpr)
+  const height = Math.round(30 * dpr)
+  const margin = Math.round(14 * dpr)
+  const radius = Math.round(7 * dpr)
+  ctx.font = `500 ${fontPx}px "Segoe UI", ui-sans-serif, system-ui, sans-serif`
+  const maxW = Math.max(Math.round(60 * dpr), Math.floor(canvasW * 0.48) - padX * 2)
+  const shown = shrinkText(ctx, text, maxW)
+  const width = Math.ceil(ctx.measureText(shown).width) + padX * 2
+  const x = canvasW - width - margin
+  const y = margin
+
+  ctx.beginPath()
+  if (typeof ctx.roundRect === 'function') {
+    ctx.roundRect(x, y, width, height, radius)
+  } else {
+    ctx.rect(x, y, width, height)
+  }
+  ctx.fillStyle = 'rgba(12, 13, 16, 0.84)'
+  ctx.fill()
+  ctx.lineWidth = Math.max(1, Math.round(dpr))
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)'
+  ctx.stroke()
+
+  ctx.fillStyle = '#f4f4f5'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(shown, x + padX, y + height / 2 + Math.round(0.5 * dpr))
+  ctx.restore()
+}
+
+function shrinkText(ctx: CanvasRenderingContext2D, text: string, maxW: number): string {
+  if (ctx.measureText(text).width <= maxW) return text
+  let acc = ''
+  for (const ch of text) {
+    const next = acc + ch
+    if (ctx.measureText(next + '…').width > maxW) break
+    acc = next
+  }
+  return acc ? `${acc}…` : '…'
+}
+
+function alignEven(n: number): number {
+  const v = Math.max(2, Math.round(n))
+  return v % 2 === 0 ? v : v + 1
+}
+
+function resolveDevice(opts: FramePainterOptions, dpr: number): DeviceCells {
+  if (opts.device && opts.device.cellW >= 1 && opts.device.cellH >= 1 && opts.device.charH >= 1) {
+    return { ...opts.device, dpr }
+  }
+  const lineHeight = opts.lineHeight > 0 ? opts.lineHeight : 1
+  const letterSpacing = opts.letterSpacing ?? 0
+  const charH = Math.max(1, Math.ceil(opts.fontSize * dpr))
+  const cellH = Math.max(charH, Math.floor(charH * lineHeight))
+  return {
+    cellW: Math.max(1, Math.floor(opts.cellWidth * dpr) + Math.round(letterSpacing)),
+    cellH,
+    charH,
+    charLeft: Math.floor(letterSpacing / 2),
+    charTop: lineHeight === 1 ? 0 : Math.round((cellH - charH) / 2),
+    dpr
+  }
 }
 
 function deviceCells(term: Terminal, look: ComposeLook): DeviceCells {

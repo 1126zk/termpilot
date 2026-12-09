@@ -56,6 +56,12 @@ type statusWatcher struct {
 	ch chan StatusEvent
 }
 
+// streamSub 录屏等旁路消费者的原始 PTY 输出/尺寸订阅。
+type streamSub struct {
+	onData   func([]byte)
+	onResize func(int, int)
+}
+
 // Service 终端服务，对应 TS TerminalService。数据下行通过 Emitter 推送，上行走方法调用。
 type Service struct {
 	sessions SessionStore
@@ -77,6 +83,8 @@ type Service struct {
 	// 界面最后一次报上来的窗口大小。通道还没建好时报上来的也记着，建好后补上，
 	// 否则 PTY 一直停在创建时的 80x24，光标和画面对不上。
 	sizes map[string][2]int
+	// 原始下行字节流和尺寸变化的旁路订阅（录屏用）。
+	subs map[string]map[*streamSub]struct{}
 	// 正在退出。此时断开不要把窗口从库里删掉。
 	parking bool
 	// 连接日志，只留在内存里。新的在末尾，最多 connLogLimit 条。
@@ -112,6 +120,7 @@ func NewService(sessions SessionStore, history HistoryStore, emitter Emitter, po
 		bindWaiters:  map[string]chan struct{}{},
 		lines:        map[string]*lineState{},
 		sizes:        map[string][2]int{},
+		subs:         map[string]map[*streamSub]struct{}{},
 	}
 }
 
@@ -172,10 +181,54 @@ func (s *Service) Resize(termID string, cols, rows int) {
 	if t := s.terms[termID]; t != nil {
 		ch = t.ch
 	}
+	subs := s.copySubsLocked(termID)
 	s.mu.Unlock()
 	if ch != nil {
 		_ = ch.Resize(cols, rows)
 	}
+	for _, sub := range subs {
+		if sub.onResize != nil {
+			sub.onResize(cols, rows)
+		}
+	}
+}
+
+// SubscribeOutput 订阅某扇终端的原始下行字节流与尺寸变化，返回幂等的取消函数。
+func (s *Service) SubscribeOutput(termID string, onData func(data []byte), onResize func(cols, rows int)) func() {
+	sub := &streamSub{onData: onData, onResize: onResize}
+	s.mu.Lock()
+	set := s.subs[termID]
+	if set == nil {
+		set = map[*streamSub]struct{}{}
+		s.subs[termID] = set
+	}
+	set[sub] = struct{}{}
+	s.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			if set := s.subs[termID]; set != nil {
+				delete(set, sub)
+				if len(set) == 0 {
+					delete(s.subs, termID)
+				}
+			}
+			s.mu.Unlock()
+		})
+	}
+}
+
+func (s *Service) copySubsLocked(termID string) []*streamSub {
+	set := s.subs[termID]
+	if len(set) == 0 {
+		return nil
+	}
+	out := make([]*streamSub, 0, len(set))
+	for sub := range set {
+		out = append(out, sub)
+	}
+	return out
 }
 
 // sizeOf 界面报过大小就用界面的，否则用创建参数。
@@ -247,6 +300,7 @@ func (s *Service) Close(termID string) {
 	delete(s.inputNoticed, termID)
 	delete(s.viewReady, termID)
 	delete(s.sizes, termID)
+	delete(s.subs, termID)
 	s.mu.Unlock()
 	s.releaseLive(t)
 }
@@ -603,7 +657,16 @@ func (s *Service) sendData(termID string, data []byte) {
 	}
 	ring.appendText(string(data))
 	ready := s.viewReady[termID]
+	subs := s.copySubsLocked(termID)
 	s.mu.Unlock()
+	if len(subs) > 0 {
+		cp := append([]byte(nil), data...)
+		for _, sub := range subs {
+			if sub.onData != nil {
+				sub.onData(cp)
+			}
+		}
+	}
 	if ready {
 		s.push(termID, data)
 	}

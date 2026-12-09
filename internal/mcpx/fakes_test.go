@@ -108,10 +108,15 @@ type fakeTerminal struct {
 	bindErr    error
 	statusErr  error
 	onInput    func(termID, data string)
+	subs       map[string][]func([]byte)
 }
 
 func newFakeTerminal() *fakeTerminal {
-	return &fakeTerminal{inputs: map[string][]string{}, labels: map[string]string{}}
+	return &fakeTerminal{
+		inputs: map[string][]string{},
+		labels: map[string]string{},
+		subs:   map[string][]func([]byte){},
+	}
 }
 
 func (f *fakeTerminal) Create(opts terminal.CreateOptions) {
@@ -155,6 +160,24 @@ func (f *fakeTerminal) ReadTail(termID string, maxChars int) (string, error) { r
 
 func (f *fakeTerminal) ExecCommand(termID, command string, timeout time.Duration) (terminal.ExecResult, error) {
 	return f.execResult, nil
+}
+
+func (f *fakeTerminal) SubscribeOutput(termID string, onData func(data []byte), _ func(cols, rows int)) func() {
+	f.subs[termID] = append(f.subs[termID], onData)
+	idx := len(f.subs[termID]) - 1
+	return func() {
+		if idx < len(f.subs[termID]) {
+			f.subs[termID][idx] = nil
+		}
+	}
+}
+
+func (f *fakeTerminal) emitOutput(termID string, data string) {
+	for _, fn := range f.subs[termID] {
+		if fn != nil {
+			fn([]byte(data))
+		}
+	}
 }
 
 type fakeSftp struct {

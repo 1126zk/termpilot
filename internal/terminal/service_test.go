@@ -425,3 +425,31 @@ type fakeSessions struct{}
 func (f *fakeSessions) FindSession(id string) *sshx.SessionConfig { return nil }
 func (f *fakeSessions) GetSecret(sessionID string) string         { return "" }
 func (f *fakeSessions) GetJumpSecrets(sessionID string) []string  { return nil }
+
+func TestSubscribeOutput(t *testing.T) {
+	svc, _, _ := newTestService()
+	ch := &fakeChannel{}
+	addFakeTerm(svc, "term-sub", KindSSH, ch)
+
+	var chunks []string
+	var resizes [][2]int
+	unsub := svc.SubscribeOutput("term-sub", func(b []byte) {
+		chunks = append(chunks, string(b))
+	}, func(cols, rows int) {
+		resizes = append(resizes, [2]int{cols, rows})
+	})
+
+	svc.sendData("term-sub", []byte("hello"))
+	svc.Resize("term-sub", 120, 40)
+	unsub()
+	unsub() // 幂等
+	svc.sendData("term-sub", []byte("ignored"))
+	svc.Resize("term-sub", 80, 24)
+
+	if len(chunks) != 1 || chunks[0] != "hello" {
+		t.Fatalf("data chunks: %v", chunks)
+	}
+	if len(resizes) != 1 || resizes[0] != [2]int{120, 40} {
+		t.Fatalf("resizes: %v", resizes)
+	}
+}

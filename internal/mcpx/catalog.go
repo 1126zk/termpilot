@@ -253,7 +253,7 @@ var TOOLS = []ToolDef{
 	},
 	{
 		Name:        "term_record_finish",
-		Description: "按顺序把已经录成的片段合成一个 GIF，返回文件路径。中途失败，或 Ctrl+C 后提示符没有回来，也可以调用：已经录成的片段会交回，并说明停在哪一条。",
+		Description: "按顺序把已经录成的片段合成一个 MP4 视频，返回文件路径。中途失败，或 Ctrl+C 后提示符没有回来，也可以调用：已经录成的片段会交回，并说明停在哪一条。",
 		Input:       []FieldSpec{termIDField},
 	},
 	{

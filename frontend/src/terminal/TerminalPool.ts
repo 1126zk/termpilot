@@ -1,9 +1,11 @@
 import { Terminal, type IBufferLine, type ITheme } from '@xterm/xterm'
-import { composeTerminalCanvas, composeTerminalRange } from './composeGl'
+import { composeTerminalRange, readLiveDevice } from './composeGl'
 import { formatCommand, type CopiedRow } from './copyCommand'
 import { FitAddon } from '@xterm/addon-fit'
+import { SerializeAddon } from '@xterm/addon-serialize'
 import { WebglAddon } from '@xterm/addon-webgl'
 import { UnicodeGraphemesAddon } from '@xterm/addon-unicode-graphemes'
+import type { RecordSnapshot } from '../../../shared/types'
 import '@xterm/xterm/css/xterm.css'
 import { bindFullscreenWheel } from './fullscreenWheel'
 import { bindIme } from './ime'
@@ -301,23 +303,39 @@ class TerminalPool {
     })
   }
 
-  /** 当前画面的画布。录制逐帧用，不要求视图正挂在页面上。 */
-  viewportCanvas(termId: string): HTMLCanvasElement | null {
+  /** 录屏开始时拍一份首屏 ANSI 快照与真实像素外观，供结束时离屏还原。 */
+  recordSnapshot(termId: string): Omit<RecordSnapshot, 'id'> | null {
     const term = this.entries.get(termId)?.term
-    const info = this.pageInfo(termId)
     const look = this.look(termId)
-    if (!term || !info || !look) return null
-    const start = info.viewportY
-    const end = Math.min(info.length, start + Math.max(1, info.rows))
-    if (end <= start) return null
+    if (!term || !look) return null
+    this.followTail(termId)
+    const addon = new SerializeAddon()
+    addon.activate(term)
+    let initial = ''
+    try {
+      initial = addon.serialize({ scrollback: 0 })
+    } finally {
+      addon.dispose()
+    }
     const rect = this.screenRect(termId)
-    return composeTerminalCanvas(term, start, end, {
+    const device = readLiveDevice(term) ?? undefined
+    const dpr = window.devicePixelRatio || 1
+    return {
+      cols: look.cols,
+      rows: look.rows,
       cellWidth: rect && look.cols > 0 ? rect.width / look.cols : look.fontSize * 0.6,
       cellHeight: rect && look.rows > 0 ? rect.height / look.rows : look.fontSize * look.lineHeight,
+      dpr,
       fontFamily: look.fontFamily,
       fontSize: look.fontSize,
-      theme: look.theme
-    })
+      lineHeight: look.lineHeight,
+      fontWeight: term.options.fontWeight ? String(term.options.fontWeight) : undefined,
+      fontWeightBold: term.options.fontWeightBold ? String(term.options.fontWeightBold) : undefined,
+      letterSpacing: term.options.letterSpacing ?? 0,
+      theme: { ...look.theme },
+      device,
+      initial
+    }
   }
 
   size(termId: string): { cols: number; rows: number } | null {

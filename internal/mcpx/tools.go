@@ -275,11 +275,11 @@ func (s *Service) invoke(ctx context.Context, tool string, raw map[string]any) (
 		}
 		return s.capture(ctx, termID, "scrollback", shot.startLine, shot.endLine, shot.ranged)
 	case "term_record_start":
-		return s.recordStart(raw)
+		return s.recordStart(ctx, raw)
 	case "term_record_step":
 		return s.recordStep(ctx, raw)
 	case "term_record_finish":
-		return s.recordFinish(raw)
+		return s.recordFinish(ctx, raw)
 	case "sftp_list":
 		found, err := s.findSessionByKey(raw)
 		if err != nil {

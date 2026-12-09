@@ -3,8 +3,10 @@ import type {
   Appearance,
   CaptureReply,
   CaptureRun,
-  RecordRun,
-  RecordStop,
+  RecordRenderJob,
+  RecordRenderReply,
+  RecordSnapshot,
+  RecordSnapshotReq,
   CronEntry,
   DockerInfo,
   ForwardRule,
@@ -272,15 +274,11 @@ const api = {
     onRun: (cb: (job: CaptureRun) => void) => on(IPC.captureRun, cb)
   },
   record: {
-    ready: (id: string) => invoke<void>(IPC.recordReady, [id]),
-    stopped: (id: string) => invoke<void>(IPC.recordStopped, [id]),
-    frame: (id: string, jpeg: string, delayMs: number) => invoke<void>(IPC.recordFrame, [id, jpeg, delayMs]),
-    hold: (id: string, delayMs: number) => invoke<void>(IPC.recordHold, [id, delayMs]),
-    capped: (id: string) => invoke<void>(IPC.recordCapped, [id]),
-    fault: (id: string, message: string) => invoke<void>(IPC.recordFault, [id, message]),
-    onRun: (cb: (job: RecordRun) => void) => on(IPC.recordRun, cb),
-    onPace: (cb: (job: RecordRun) => void) => on(IPC.recordPace, cb),
-    onStop: (cb: (job: RecordStop) => void) => on(IPC.recordStop, cb)
+    snapshotReply: (snap: RecordSnapshot) => send(IPC.recordSnapshotReply, snap),
+    chunk: (id: string, b64: string) => invoke<void>(IPC.recordChunk, [id, b64]),
+    renderReply: (reply: RecordRenderReply) => send(IPC.recordRenderReply, reply),
+    onSnapshot: (cb: (req: RecordSnapshotReq) => void) => on(IPC.recordSnapshot, cb),
+    onRender: (cb: (job: RecordRenderJob) => void) => on(IPC.recordRender, cb)
   },
   conn: {
     log: () => invoke<ConnLogEntry[]>(IPC.connLog, [])

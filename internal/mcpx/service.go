@@ -105,6 +105,7 @@ func (s *Service) NoteOtherWindow(port int) {
 
 // Stop 对应 TS stop()：挂起的确认/截图/行读全部按「应用正在退出」收尾，再关监听。
 func (s *Service) Stop() error {
+	s.clearRecordSessions()
 	s.mu.Lock()
 	s.shutdown()
 	s.done, s.shutdown = context.WithCancel(context.Background())

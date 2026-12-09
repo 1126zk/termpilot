@@ -509,17 +509,57 @@ export interface CaptureReply {
   error?: string
 }
 
-/** 录制一帧的指令。pace 为 fast 时输出按加速播放。 */
-export interface RecordRun {
+export interface RecordSnapshotReq {
   id: string
   termId: string
-  caption: string
-  pace: 'live' | 'fast'
-  phase: 'type' | 'output'
 }
 
-export interface RecordStop {
+export interface RecordDeviceCells {
+  cellW: number
+  cellH: number
+  charH: number
+  charLeft: number
+  charTop: number
+}
+
+export interface RecordSnapshot {
   id: string
+  cols: number
+  rows: number
+  cellWidth: number
+  cellHeight: number
+  dpr: number
+  fontFamily: string
+  fontSize: number
+  lineHeight: number
+  fontWeight?: string
+  fontWeightBold?: string
+  letterSpacing?: number
+  theme?: Record<string, unknown>
+  device?: RecordDeviceCells
+  initial: string
+  error?: string
+}
+
+export interface RecordEvent {
+  atMs: number
+  kind: 'o' | 'c' | 'r'
+  data?: string
+  cols?: number
+  rows?: number
+}
+
+export interface RecordRenderJob {
+  id: string
+  snapshot: RecordSnapshot
+  events: RecordEvent[]
+  totalMs: number
+  fps: number
+}
+
+export interface RecordRenderReply {
+  id: string
+  error?: string
 }
 
 export interface McpSettingsInput {

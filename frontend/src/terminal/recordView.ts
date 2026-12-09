@@ -1,171 +1,366 @@
-import type { RecordRun } from '../../../shared/types'
+import { Terminal, type ITheme, type ITerminalOptions } from '@xterm/xterm'
+import { UnicodeGraphemesAddon } from '@xterm/addon-unicode-graphemes'
+import { ArrayBufferTarget, Muxer } from 'mp4-muxer'
+import type { RecordRenderJob, RecordSnapshotReq } from '../../../shared/types'
+import { TerminalFramePainter } from './composeGl'
 import { terminalPool } from './TerminalPool'
 
-const FRAME_MS = 125
-const OUTPUT_CAP_MS = 15_000
-const MAX_WIDTH = 960
+const CHUNK_BYTES = 512 * 1024
+const ENCODE_QUEUE_HIGH = 8
 
-interface RecState {
-  id: string
-  termId: string
-  caption: string
-  pace: 'live' | 'fast'
-  phase: 'type' | 'output'
-  running: boolean
+let renderQueue: Promise<void> = Promise.resolve()
+
+export function handleRecordSnapshot(req: RecordSnapshotReq): void {
+  try {
+    const snap = terminalPool.recordSnapshot(req.termId)
+    if (!snap) {
+      window.api.record.snapshotReply({
+        id: req.id,
+        cols: 0,
+        rows: 0,
+        cellWidth: 0,
+        cellHeight: 0,
+        dpr: 1,
+        fontFamily: '',
+        fontSize: 14,
+        lineHeight: 1,
+        initial: '',
+        error: '终端不在画面上'
+      })
+      return
+    }
+    window.api.record.snapshotReply({ id: req.id, ...snap })
+  } catch (error) {
+    window.api.record.snapshotReply({
+      id: req.id,
+      cols: 0,
+      rows: 0,
+      cellWidth: 0,
+      cellHeight: 0,
+      dpr: 1,
+      fontFamily: '',
+      fontSize: 14,
+      lineHeight: 1,
+      initial: '',
+      error: error instanceof Error ? error.message : String(error)
+    })
+  }
 }
 
-let current: RecState | null = null
-let loop: Promise<void> = Promise.resolve()
-
-export function runRecord(job: RecordRun): void {
-  const prev = current
-  if (prev) prev.running = false
-  const state: RecState = {
-    id: job.id,
-    termId: job.termId,
-    caption: job.caption,
-    pace: job.pace === 'fast' ? 'fast' : 'live',
-    phase: job.phase === 'output' ? 'output' : 'type',
-    running: true
-  }
-  current = state
-  const task = prev ? loop.then(() => sample(state)) : sample(state)
-  loop = task.then(
+export function handleRecordRender(job: RecordRenderJob): void {
+  const next = renderQueue.then(() => runRender(job))
+  renderQueue = next.then(
     () => undefined,
     () => undefined
   )
-  void window.api.record.ready(job.id)
 }
 
-export function paceRecord(job: RecordRun): void {
-  if (!current || current.id !== job.id) return
-  current.caption = job.caption
-  current.pace = job.pace === 'fast' ? 'fast' : 'live'
-  current.phase = job.phase === 'output' ? 'output' : 'type'
-}
-
-export function stopRecord(id: string): void {
-  if (current?.id === id) current.running = false
-}
-
-async function sample(state: RecState): Promise<void> {
-  let lastAt = performance.now()
-  let lastJpeg = ''
-  let holdMs = 0
-  let outputMs = 0
-  let capped = false
-  let faulted = false
-  while (state.running) {
-    if (capped) {
-      await wait(FRAME_MS)
-      continue
+async function runRender(job: RecordRenderJob): Promise<void> {
+  try {
+    const mp4 = await renderJobToMp4(job)
+    for (let offset = 0; offset < mp4.length; offset += CHUNK_BYTES) {
+      const slice = mp4.subarray(offset, Math.min(mp4.length, offset + CHUNK_BYTES))
+      await window.api.record.chunk(job.id, bytesToBase64(slice))
     }
-    const began = performance.now()
-    try {
-      const shot = await grab(state.termId, state.caption)
-      const now = performance.now()
-      const gap = Math.min(1000, Math.max(1, now - lastAt))
-      lastAt = now
-      if (shot === lastJpeg) {
-        holdMs += gap
-        if (state.phase === 'output') outputMs += gap
-        if (holdMs >= 400) {
-          await window.api.record.hold(state.id, Math.round(holdMs))
-          holdMs = 0
-        }
-      } else {
-        if (holdMs >= 1) {
-          await window.api.record.hold(state.id, Math.round(holdMs))
-          holdMs = 0
-        }
-        const delay = state.phase === 'output' && state.pace === 'fast' ? gap / 3 : gap
-        if (state.phase === 'output') outputMs += delay
-        await window.api.record.frame(state.id, shot, Math.max(1, Math.round(delay)))
-        lastJpeg = shot
-      }
-      if (!capped && state.phase === 'output' && outputMs >= OUTPUT_CAP_MS) {
-        capped = true
-        void window.api.record.capped(state.id)
-      }
-    } catch (error) {
-      if (!faulted) {
-        faulted = true
-        const message = error instanceof Error ? error.message : String(error)
-        void window.api.record.fault(state.id, message)
-      }
-    }
-    const rest = FRAME_MS - (performance.now() - began)
-    if (rest > 0 && state.running) await wait(rest)
+    window.api.record.renderReply({ id: job.id })
+  } catch (error) {
+    window.api.record.renderReply({
+      id: job.id,
+      error: error instanceof Error ? error.message : String(error)
+    })
   }
-  if (holdMs >= 1) await window.api.record.hold(state.id, Math.round(holdMs))
-  window.api.record.stopped(state.id)
 }
 
-async function grab(termId: string, caption: string): Promise<string> {
-  terminalPool.followTail(termId)
-  const raw = terminalPool.viewportCanvas(termId)
-  if (!raw) throw new Error('终端不在画面上')
-  // 这块画布是 alpha:false。直接 toDataURL('image/jpeg') 会把 RGB 乘成 0，整帧变黑。
-  // 截图用的是 PNG，先走那条路再画到普通画布上。
-  const shot = await loadImage(raw.toDataURL('image/png'))
-  const scale = shot.naturalWidth > MAX_WIDTH ? MAX_WIDTH / shot.naturalWidth : 1
-  const canvas = document.createElement('canvas')
-  canvas.width = Math.max(1, Math.round(shot.naturalWidth * scale))
-  canvas.height = Math.max(1, Math.round(shot.naturalHeight * scale))
-  const ctx = canvas.getContext('2d')
-  if (!ctx) throw new Error('画面没有画出来')
-  ctx.fillStyle = '#000'
-  ctx.fillRect(0, 0, canvas.width, canvas.height)
-  ctx.imageSmoothingEnabled = false
-  ctx.drawImage(shot, 0, 0, canvas.width, canvas.height)
-  drawCaption(canvas, caption)
-  const url = canvas.toDataURL('image/jpeg', 0.85)
-  const comma = url.indexOf(',')
-  if (comma < 0) throw new Error('画面没有画出来')
-  return url.slice(comma + 1)
+async function renderJobToMp4(job: RecordRenderJob): Promise<Uint8Array> {
+  if (typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') {
+    throw new Error('当前环境不支持 WebCodecs 视频编码，无法导出 MP4')
+  }
+
+  const snap = job.snapshot
+  const fps = job.fps > 0 ? job.fps : 30
+  const totalMs = Math.max(500, job.totalMs)
+  const totalFrames = Math.max(1, Math.ceil((totalMs / 1000) * fps))
+
+  const term = new Terminal({
+    cols: Math.max(2, snap.cols),
+    rows: Math.max(1, snap.rows),
+    scrollback: 2000,
+    allowProposedApi: true,
+    fontFamily: snap.fontFamily,
+    fontSize: snap.fontSize,
+    lineHeight: snap.lineHeight,
+    fontWeight: snap.fontWeight as ITerminalOptions['fontWeight'],
+    fontWeightBold: snap.fontWeightBold as ITerminalOptions['fontWeight'],
+    letterSpacing: snap.letterSpacing,
+    theme: snap.theme as ITheme
+  })
+  try {
+    term.loadAddon(new UnicodeGraphemesAddon())
+    term.unicode.activeVersion = '15-graphemes'
+  } catch {
+    // 离屏环境不支持扩展字素时回退默认宽度表
+  }
+
+  let encoder: VideoEncoder | null = null
+  try {
+    if (snap.initial) {
+      await writeTerm(term, snap.initial)
+    }
+
+    const painter = new TerminalFramePainter({
+      cols: snap.cols,
+      rows: snap.rows,
+      cellWidth: snap.cellWidth,
+      cellHeight: snap.cellHeight,
+      dpr: snap.dpr,
+      fontFamily: snap.fontFamily,
+      fontSize: snap.fontSize,
+      lineHeight: snap.lineHeight,
+      fontWeight: snap.fontWeight,
+      fontWeightBold: snap.fontWeightBold,
+      letterSpacing: snap.letterSpacing,
+      theme: (snap.theme ?? {}) as ITheme,
+      device: snap.device
+    })
+
+    const config = await pickEncoderConfig(painter.width, painter.height, fps)
+    const target = new ArrayBufferTarget()
+    const muxer = new Muxer({
+      target,
+      video: {
+        codec: 'avc',
+        width: painter.width,
+        height: painter.height,
+        frameRate: fps
+      },
+      fastStart: 'in-memory',
+      firstTimestampBehavior: 'strict'
+    })
+
+    let encoderError: Error | null = null
+    encoder = new VideoEncoder({
+      output: (chunk, meta) => {
+        muxer.addVideoChunk(chunk, meta)
+      },
+      error: (err) => {
+        if (!encoderError) {
+          encoderError = err instanceof Error ? err : new Error(String(err))
+        }
+      }
+    })
+    encoder.configure(config)
+
+    const events = job.events ?? []
+    let eventIdx = 0
+    let caption = ''
+    let lastActivityMs = -1000
+    let renderedOnce = false
+    let lastCursorVisible = true
+
+    for (let frameIdx = 0; frameIdx < totalFrames; frameIdx += 1) {
+      if (encoderError) throw encoderError
+      const tMs = (frameIdx * 1000) / fps
+      let dirty = false
+      const pendingBytes: Uint8Array[] = []
+
+      const flushBytes = async () => {
+        if (pendingBytes.length === 0) return
+        const merged = concatBytes(pendingBytes)
+        pendingBytes.length = 0
+        await writeTerm(term, merged)
+      }
+
+      while (eventIdx < events.length && events[eventIdx]!.atMs <= tMs) {
+        const ev = events[eventIdx]!
+        eventIdx += 1
+        if (ev.kind === 'o' && ev.data) {
+          pendingBytes.push(base64ToBytes(ev.data))
+          lastActivityMs = Math.max(lastActivityMs, ev.atMs)
+          dirty = true
+        } else if (ev.kind === 'c') {
+          const nextCaption = ev.data ?? ''
+          if (nextCaption !== caption) {
+            caption = nextCaption
+            dirty = true
+          }
+        } else if (ev.kind === 'r' && ev.cols && ev.rows) {
+          await flushBytes()
+          term.resize(Math.max(2, ev.cols), Math.max(1, ev.rows))
+          lastActivityMs = Math.max(lastActivityMs, ev.atMs)
+          dirty = true
+        }
+      }
+      await flushBytes()
+
+      const idleMs = tMs - lastActivityMs
+      const showCursor = idleMs < 550 ? true : Math.floor((idleMs - 550) / 530) % 2 === 1
+
+      if (!renderedOnce || dirty || showCursor !== lastCursorVisible) {
+        painter.paint(term, { showCursor, caption })
+        renderedOnce = true
+        lastCursorVisible = showCursor
+      }
+
+      if (encoder.encodeQueueSize >= ENCODE_QUEUE_HIGH) {
+        await waitDequeue(encoder)
+        if (encoderError) throw encoderError
+      }
+
+      const timestamp = Math.round((frameIdx * 1_000_000) / fps)
+      const nextTimestamp = Math.round(((frameIdx + 1) * 1_000_000) / fps)
+      const duration = Math.max(1, nextTimestamp - timestamp)
+      const frame = new VideoFrame(painter.canvas, { timestamp, duration })
+      try {
+        // 每秒一个关键帧，方便下游 ffmpeg 精准裁剪与拼接
+        const keyFrame = frameIdx === 0 || frameIdx % fps === 0
+        encoder.encode(frame, { keyFrame })
+      } finally {
+        frame.close()
+      }
+
+      if (frameIdx % 15 === 14) {
+        await yieldTick()
+      }
+    }
+
+    await encoder.flush()
+    if (encoderError) throw encoderError
+    encoder.close()
+    encoder = null
+    muxer.finalize()
+    return new Uint8Array(target.buffer)
+  } finally {
+    if (encoder && encoder.state !== 'closed') {
+      try {
+        encoder.close()
+      } catch {
+        // 忽略关闭清理错误
+      }
+    }
+    term.dispose()
+  }
 }
 
-function loadImage(url: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const image = new Image()
-    image.onload = () => resolve(image)
-    image.onerror = () => reject(new Error('画面没有画出来'))
-    image.src = url
+async function pickEncoderConfig(width: number, height: number, fps: number): Promise<VideoEncoderConfig> {
+  const pixels = width * height
+  // 按像素面积挑 H.264 Level：4.2（1080p）、5.1（4K）、5.2（超高分）
+  const level = pixels <= 2_088_960 ? '2a' : pixels <= 8_912_896 ? '33' : '34'
+  const bitrate = Math.min(24_000_000, Math.max(4_000_000, Math.round(pixels * 4)))
+
+  const candidates: VideoEncoderConfig[] = [
+    {
+      codec: `avc1.6400${level}`,
+      width,
+      height,
+      framerate: fps,
+      bitrate,
+      bitrateMode: 'variable',
+      hardwareAcceleration: 'prefer-hardware',
+      avc: { format: 'avc' }
+    },
+    {
+      codec: `avc1.4d40${level}`,
+      width,
+      height,
+      framerate: fps,
+      bitrate,
+      bitrateMode: 'variable',
+      hardwareAcceleration: 'prefer-hardware',
+      avc: { format: 'avc' }
+    },
+    {
+      codec: `avc1.6400${level}`,
+      width,
+      height,
+      framerate: fps,
+      bitrate,
+      bitrateMode: 'variable',
+      hardwareAcceleration: 'no-preference',
+      avc: { format: 'avc' }
+    },
+    {
+      codec: `avc1.4d40${level}`,
+      width,
+      height,
+      framerate: fps,
+      bitrate,
+      bitrateMode: 'variable',
+      hardwareAcceleration: 'no-preference',
+      avc: { format: 'avc' }
+    },
+    {
+      codec: `avc1.42e0${level}`,
+      width,
+      height,
+      framerate: fps,
+      bitrate,
+      hardwareAcceleration: 'no-preference',
+      avc: { format: 'avc' }
+    }
+  ]
+
+  for (const candidate of candidates) {
+    try {
+      const support = await VideoEncoder.isConfigSupported(candidate)
+      if (support.supported && support.config) {
+        return support.config
+      }
+    } catch {
+      // 尝试下一个配置
+    }
+  }
+  throw new Error(`当前环境不支持 H.264 视频编码（${width}x${height}）`)
+}
+
+function writeTerm(term: Terminal, data: string | Uint8Array): Promise<void> {
+  return new Promise((resolve) => {
+    term.write(data, resolve)
   })
 }
 
-function drawCaption(canvas: HTMLCanvasElement, caption: string): void {
-  const text = caption.trim()
-  if (!text) return
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return
-  const padX = 10
-  const margin = 12
-  ctx.font = '18px ui-sans-serif, sans-serif'
-  const maxW = Math.max(40, canvas.width * 0.46 - padX * 2)
-  const shown = shrink(ctx, text, maxW)
-  const width = Math.ceil(ctx.measureText(shown).width) + padX * 2
-  const height = 34
-  const x = canvas.width - width - margin
-  const y = margin
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.78)'
-  ctx.fillRect(x, y, width, height)
-  ctx.fillStyle = '#f4f4f5'
-  ctx.textBaseline = 'middle'
-  ctx.fillText(shown, x + padX, y + height / 2)
+function waitDequeue(encoder: VideoEncoder): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      encoder.removeEventListener('dequeue', done)
+      resolve()
+    }
+    encoder.addEventListener('dequeue', done, { once: true })
+    setTimeout(done, 50)
+  })
 }
 
-function shrink(ctx: CanvasRenderingContext2D, text: string, maxW: number): string {
-  if (ctx.measureText(text).width <= maxW) return text
-  let acc = ''
-  for (const ch of text) {
-    const next = acc + ch
-    if (ctx.measureText(next + '…').width > maxW) break
-    acc = next
+function yieldTick(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+function concatBytes(parts: Uint8Array[]): Uint8Array {
+  if (parts.length === 1) return parts[0]!
+  let total = 0
+  for (const part of parts) total += part.length
+  const out = new Uint8Array(total)
+  let offset = 0
+  for (const part of parts) {
+    out.set(part, offset)
+    offset += part.length
   }
-  return acc ? `${acc}…` : '…'
+  return out
 }
 
-function wait(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
+function base64ToBytes(b64: string): Uint8Array {
+  const binary = atob(b64)
+  const out = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i += 1) {
+    out[i] = binary.charCodeAt(i)
+  }
+  return out
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  const step = 16384
+  const chunks: string[] = []
+  for (let i = 0; i < bytes.length; i += step) {
+    const slice = bytes.subarray(i, Math.min(bytes.length, i + step))
+    chunks.push(String.fromCharCode(...slice))
+  }
+  return btoa(chunks.join(''))
 }

@@ -6,8 +6,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"os"
+	"strings"
 	"sync"
-	"time"
 
 	"termpilot/internal/mcpx"
 )
@@ -46,10 +47,19 @@ type splitRegistry struct {
 	pending map[string]chan mcpx.SplitReply
 }
 
+type pendingRecordRender struct {
+	mu   sync.Mutex
+	file *os.File
+	part string
+	dest string
+	err  error
+	done chan error
+}
+
 type recordRegistry struct {
-	mu      sync.Mutex
-	ready   map[string]chan struct{}
-	stopped map[string]chan struct{}
+	mu        sync.Mutex
+	snapshots map[string]chan mcpx.RecordSnapshot
+	renders   map[string]*pendingRecordRender
 }
 
 var confirms = &confirmRegistry{pending: map[string]chan bool{}}
@@ -58,8 +68,8 @@ var linesReqs = &linesRegistry{pending: map[string]chan mcpx.TermLinesReply{}}
 var modeReqs = &modeRegistry{pending: map[string]chan mcpx.TermModeReply{}}
 var splitReqs = &splitRegistry{pending: map[string]chan mcpx.SplitReply{}}
 var recordReqs = &recordRegistry{
-	ready:   map[string]chan struct{}{},
-	stopped: map[string]chan struct{}{},
+	snapshots: map[string]chan mcpx.RecordSnapshot{},
+	renders:   map[string]*pendingRecordRender{},
 }
 
 // mcpConfirm 对应 Deps.Confirm：发 mcp:confirm 弹窗请求，等 mcp:confirm-reply。
@@ -223,91 +233,79 @@ func (a *App) mcpMode(ctx context.Context, req mcpx.TermModeRequest) (mcpx.TermM
 	}
 }
 
-func (a *App) startRecord(ctx context.Context, job mcpx.RecordJob) error {
-	ch := make(chan struct{}, 1)
+func (a *App) recordSnapshot(ctx context.Context, req mcpx.RecordSnapshotReq) (mcpx.RecordSnapshot, error) {
+	ch := make(chan mcpx.RecordSnapshot, 1)
 	recordReqs.mu.Lock()
-	recordReqs.ready[job.ID] = ch
+	recordReqs.snapshots[req.ID] = ch
 	recordReqs.mu.Unlock()
 	defer func() {
 		recordReqs.mu.Lock()
-		delete(recordReqs.ready, job.ID)
+		delete(recordReqs.snapshots, req.ID)
 		recordReqs.mu.Unlock()
 	}()
-	a.emit("record:run", job)
-	timer := time.NewTimer(2 * time.Second)
-	defer timer.Stop()
+	a.emit("record:snapshot", req)
 	select {
-	case <-ch:
-		return nil
+	case snap := <-ch:
+		return snap, nil
 	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return errors.New("录制画面没有准备好")
+		return mcpx.RecordSnapshot{}, ctx.Err()
 	}
 }
 
-func (a *App) paceRecord(job mcpx.RecordJob) {
-	a.emit("record:pace", job)
-}
-
-func (a *App) stopRecord(ctx context.Context, id string) error {
-	ch := make(chan struct{}, 1)
-	recordReqs.mu.Lock()
-	recordReqs.stopped[id] = ch
-	recordReqs.mu.Unlock()
-	defer func() {
-		recordReqs.mu.Lock()
-		delete(recordReqs.stopped, id)
-		recordReqs.mu.Unlock()
-	}()
-	a.emit("record:stop", mcpx.RecordStop{ID: id})
-	timer := time.NewTimer(2 * time.Second)
-	defer timer.Stop()
-	select {
-	case <-ch:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
-}
-
-func (a *App) hRecordReady(args []interface{}) (interface{}, error) {
-	id, err := argStr(args, 0)
+func (a *App) hRecordSnapshotReply(args []interface{}) (interface{}, error) {
+	snap, err := arg[mcpx.RecordSnapshot](args, 0)
 	if err != nil {
 		return nil, err
 	}
 	recordReqs.mu.Lock()
-	ch := recordReqs.ready[id]
+	ch := recordReqs.snapshots[snap.ID]
 	recordReqs.mu.Unlock()
 	if ch != nil {
 		select {
-		case ch <- struct{}{}:
+		case ch <- snap:
 		default:
 		}
 	}
 	return nil, nil
 }
 
-func (a *App) hRecordStopped(args []interface{}) (interface{}, error) {
-	id, err := argStr(args, 0)
+func (a *App) recordRender(ctx context.Context, job mcpx.RecordRenderJob, dest string) error {
+	part := dest + ".part"
+	file, err := os.Create(part)
 	if err != nil {
-		return nil, err
+		return err
+	}
+	pr := &pendingRecordRender{
+		file: file,
+		part: part,
+		dest: dest,
+		done: make(chan error, 1),
 	}
 	recordReqs.mu.Lock()
-	ch := recordReqs.stopped[id]
+	recordReqs.renders[job.ID] = pr
 	recordReqs.mu.Unlock()
-	if ch != nil {
-		select {
-		case ch <- struct{}{}:
-		default:
+	defer func() {
+		recordReqs.mu.Lock()
+		delete(recordReqs.renders, job.ID)
+		recordReqs.mu.Unlock()
+	}()
+	a.emit("record:render", job)
+	select {
+	case err := <-pr.done:
+		return err
+	case <-ctx.Done():
+		pr.mu.Lock()
+		if pr.file != nil {
+			_ = pr.file.Close()
+			pr.file = nil
 		}
+		_ = os.Remove(pr.part)
+		pr.mu.Unlock()
+		return ctx.Err()
 	}
-	return nil, nil
 }
 
-func (a *App) hRecordFrame(args []interface{}) (interface{}, error) {
+func (a *App) hRecordChunk(args []interface{}) (interface{}, error) {
 	id, err := argStr(args, 0)
 	if err != nil {
 		return nil, err
@@ -316,49 +314,66 @@ func (a *App) hRecordFrame(args []interface{}) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	delay, err := arg[int](args, 2)
+	chunk, err := base64.StdEncoding.DecodeString(b64)
 	if err != nil {
 		return nil, err
 	}
-	jpeg, err := base64.StdEncoding.DecodeString(b64)
-	if err != nil {
-		return nil, err
+	recordReqs.mu.Lock()
+	pr := recordReqs.renders[id]
+	recordReqs.mu.Unlock()
+	if pr == nil {
+		return nil, nil
 	}
-	return nil, a.mcp.PushRecordFrame(id, jpeg, delay)
-}
-
-func (a *App) hRecordHold(args []interface{}) (interface{}, error) {
-	id, err := argStr(args, 0)
-	if err != nil {
-		return nil, err
+	pr.mu.Lock()
+	defer pr.mu.Unlock()
+	if pr.file != nil && pr.err == nil && len(chunk) > 0 {
+		if _, err := pr.file.Write(chunk); err != nil {
+			pr.err = err
+			return nil, err
+		}
 	}
-	delay, err := arg[int](args, 1)
-	if err != nil {
-		return nil, err
-	}
-	a.mcp.HoldRecord(id, delay)
 	return nil, nil
 }
 
-func (a *App) hRecordCapped(args []interface{}) (interface{}, error) {
-	id, err := argStr(args, 0)
+func (a *App) hRecordRenderReply(args []interface{}) (interface{}, error) {
+	reply, err := arg[mcpx.RecordRenderReply](args, 0)
 	if err != nil {
 		return nil, err
 	}
-	a.mcp.CapRecord(id)
-	return nil, nil
-}
-
-func (a *App) hRecordFault(args []interface{}) (interface{}, error) {
-	id, err := argStr(args, 0)
-	if err != nil {
-		return nil, err
+	recordReqs.mu.Lock()
+	pr := recordReqs.renders[reply.ID]
+	recordReqs.mu.Unlock()
+	if pr == nil {
+		return nil, nil
 	}
-	msg, err := argStr(args, 1)
-	if err != nil {
-		return nil, err
+	pr.mu.Lock()
+	var finalErr error
+	if pr.file != nil {
+		closeErr := pr.file.Close()
+		pr.file = nil
+		if pr.err == nil && closeErr != nil {
+			pr.err = closeErr
+		}
 	}
-	a.mcp.FaultRecord(id, msg)
+	switch {
+	case strings.TrimSpace(reply.Error) != "":
+		finalErr = errors.New(strings.TrimSpace(reply.Error))
+	case pr.err != nil:
+		finalErr = pr.err
+	default:
+		_ = os.Remove(pr.dest)
+		if err := os.Rename(pr.part, pr.dest); err != nil {
+			finalErr = err
+		}
+	}
+	if finalErr != nil {
+		_ = os.Remove(pr.part)
+	}
+	pr.mu.Unlock()
+	select {
+	case pr.done <- finalErr:
+	default:
+	}
 	return nil, nil
 }
 

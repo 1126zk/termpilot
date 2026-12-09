@@ -153,9 +153,8 @@ func NewApp() *App {
 		ScreenshotDir: filepath.Join(dir, "screenshots"),
 		RecordDir:     filepath.Join(dir, "recordings"),
 
-		StartRecord: a.startRecord,
-		PaceRecord:  a.paceRecord,
-		StopRecord:  a.stopRecord,
+		RecordSnapshot: a.recordSnapshot,
+		RecordRender:   a.recordRender,
 	})
 
 	a.Bridge = newBridge(a)

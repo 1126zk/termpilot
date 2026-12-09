@@ -38,6 +38,7 @@ type Terminal interface {
 	WaitStatus(termID string, timeout time.Duration) error
 	ReadTail(termID string, maxChars int) (string, error)
 	ExecCommand(termID, command string, timeout time.Duration) (terminal.ExecResult, error)
+	SubscribeOutput(termID string, onData func(data []byte), onResize func(cols, rows int)) func()
 }
 
 // Sftp 对应 TS SftpService 中 MCP 用到的部分。
@@ -92,13 +93,11 @@ type Deps struct {
 	// ScreenshotDir 截图落盘限定目录（userData/screenshots 的绝对路径）。
 	// 为空则不校验 CaptureReply.Paths（不建议）。
 	ScreenshotDir string
-	// RecordDir 录屏成片和帧目录（userData/recordings 的绝对路径）。
+	// RecordDir 录屏成片目录（userData/recordings 的绝对路径）。
 	RecordDir string
 
-	// StartRecord 让前端开始按帧抓这扇终端，并在准备好之后返回。
-	StartRecord func(ctx context.Context, job RecordJob) error
-	// PaceRecord 改抓帧节奏和右上角文字。nil 则忽略。
-	PaceRecord func(job RecordJob)
-	// StopRecord 让前端停掉抓帧并等它把最后一帧交完。
-	StopRecord func(ctx context.Context, id string) error
+	// RecordSnapshot 向前端取当前终端的首屏 ANSI 快照与外观参数。
+	RecordSnapshot func(ctx context.Context, req RecordSnapshotReq) (RecordSnapshot, error)
+	// RecordRender 把事件流交给前端离屏渲染为 MP4，并流式落盘到 dest。
+	RecordRender func(ctx context.Context, job RecordRenderJob, dest string) error
 }
