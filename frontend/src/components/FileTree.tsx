@@ -92,6 +92,18 @@ export function FileTree(props: {
   const setNotice = useAppStore((s) => s.setNotice)
   const dismissTransfer = useAppStore((s) => s.dismissSftpTransfer)
   const transfers = useAppStore((s) => (sessionId ? s.transfersBySession[sessionId] : undefined)) ?? []
+  const sidebarTransfers = useMemo(
+    () => (props.detached ? [] : transfers.filter((item) => item.direction !== 'relay')),
+    [props.detached, transfers]
+  )
+  const hasActiveTransfer = sidebarTransfers.some((item) => !item.done)
+  const [transferNow, setTransferNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!hasActiveTransfer) return
+    setTransferNow(Date.now())
+    const timer = window.setInterval(() => setTransferNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [hasActiveTransfer])
 
   // 编辑器/预览收不下的文件不开废标签页，点击时就地提示。图片走预览，上限另算
   const openFile = (item: RemoteFile, pin: boolean, readOnly?: boolean) => {
@@ -1133,10 +1145,11 @@ export function FileTree(props: {
           )}
         </>
       )}
-      {!props.detached && transfers.some((item) => item.direction !== 'relay') && (
+      {sidebarTransfers.length > 0 && (
         <div className="shrink-0 border-t px-3 py-1">
-          {transfers.filter((item) => item.direction !== 'relay').map((t) => {
-            const percent = t.done && !t.error ? 100 : t.total > 0 ? Math.min(100, Math.round((t.transferred / t.total) * 100)) : 0
+          {sidebarTransfers.map((t) => {
+            const percent = t.done && !t.error ? 100 : t.total > 0 ? Math.min(99, Math.round((t.transferred / t.total) * 100)) : 0
+            const elapsed = formatDuration(Math.max(0, ((t.endedAt ?? transferNow) - t.startedAt) / 1000))
             return (
               <div key={t.id} className="grid gap-0.5 py-0.5 text-xs text-muted-foreground">
                 <div className="flex items-start gap-1.5">
@@ -1153,9 +1166,9 @@ export function FileTree(props: {
                       {t.error}
                     </span>
                   ) : t.done ? (
-                    <span className="shrink-0 text-primary">完成</span>
+                    <span className="shrink-0 tabular-nums text-primary">完成 · 用时 {elapsed}</span>
                   ) : (
-                    <span className="shrink-0">{percent}%</span>
+                    <span className="shrink-0 tabular-nums">{percent}%</span>
                   )}
                   <button
                     type="button"
@@ -1175,14 +1188,17 @@ export function FileTree(props: {
                     style={{ width: `${percent}%` }}
                   />
                 </div>
-                {!t.error && t.total > 0 && (
-                  <div className="flex gap-2 pl-[18px] tabular-nums">
+                {!t.error && (t.total > 0 || !t.done) && (
+                  <div className="flex flex-wrap gap-x-2 gap-y-0.5 pl-[18px] tabular-nums">
                     <span className="min-w-0 flex-1">
-                      {t.done ? formatSize(t.total) : `${formatSize(t.transferred)} / ${formatSize(t.total)}`}
+                      {t.total > 0 ? (t.done ? formatSize(t.total) : `${formatSize(t.transferred)} / ${formatSize(t.total)}`) : ''}
                     </span>
-                    {!t.done && t.speed > 0 && (
+                    {!t.done && (
                       <span className="shrink-0">
-                        {formatSize(Math.round(t.speed))}/s · 剩余 {formatEta((t.total - t.transferred) / t.speed)}
+                        {t.speed > 0 &&
+                          t.transferred < t.total &&
+                          `${formatSize(Math.round(t.speed))}/s · 剩余 ${formatEta((t.total - t.transferred) / t.speed)} · `}
+                        已用 {elapsed}
                       </span>
                     )}
                   </div>
@@ -1595,11 +1611,15 @@ function formatSize(n: number): string {
   return `${(n / 1024 / 1024 / 1024).toFixed(1)} GB`
 }
 
-/** 剩余秒数 → 1:05 / 1:02:30 */
-function formatEta(seconds: number): string {
-  const s = Math.max(0, Math.ceil(seconds))
+function formatDuration(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds))
   const h = Math.floor(s / 3600)
   const m = Math.floor((s % 3600) / 60)
   const pad = (n: number) => String(n).padStart(2, '0')
   return h > 0 ? `${h}:${pad(m)}:${pad(s % 60)}` : `${m}:${pad(s % 60)}`
+}
+
+/** 剩余秒数 → 1:05 / 1:02:30 */
+function formatEta(seconds: number): string {
+  return formatDuration(Math.ceil(seconds))
 }

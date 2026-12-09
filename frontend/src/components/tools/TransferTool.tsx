@@ -240,10 +240,10 @@ export function TransferTool(props: ToolProps & { shown?: boolean }) {
   }
   const progress = rows.map(({ track, current }) => {
         const percent =
-          current && current.total > 0
-            ? Math.min(100, Math.round((current.transferred / current.total) * 100))
-            : current?.done
-              ? 100
+          current?.done && !current.error
+            ? 100
+            : current && current.total > 0
+              ? Math.min(99, Math.round((current.transferred / current.total) * 100))
               : 0
         const elapsed = current ? formatDuration(Math.max(0, ((current.endedAt ?? now) - current.startedAt) / 1000)) : ''
         return (
@@ -263,6 +263,7 @@ export function TransferTool(props: ToolProps & { shown?: boolean }) {
                 <span className="shrink-0 tabular-nums">
                   {formatSize(current.transferred)} / {formatSize(current.total)}
                   {current.speed > 0 &&
+                    current.transferred < current.total &&
                     ` · ${formatSize(Math.round(current.speed))}/s · 剩余 ${formatEta((current.total - current.transferred) / current.speed)}`}
                   {` · 已用 ${elapsed}`}
                 </span>

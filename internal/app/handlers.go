@@ -838,6 +838,7 @@ func (a *App) hSftpArchive(args []interface{}) (interface{}, error) {
 	var mu sync.Mutex
 	var total, bytes int64
 	var lastEmit time.Time
+	var reachedTotal bool
 	emit := func(done bool, errText string) {
 		transferred := bytes
 		if done && errText == "" && total > 0 {
@@ -855,7 +856,7 @@ func (a *App) hSftpArchive(args []interface{}) (interface{}, error) {
 		TimeoutMs: 10 * 60 * 1000,
 		Cancel:    cancel,
 		OnLine: func(line string) {
-			gotTotal, tick, kind, ok := sftpx.ParseArchiveLine(line)
+			gotTotal, records, kind, ok := sftpx.ParseArchiveLine(line)
 			if !ok {
 				return
 			}
@@ -864,12 +865,17 @@ func (a *App) hSftpArchive(args []interface{}) (interface{}, error) {
 			if kind == "total" {
 				total = gotTotal
 			} else {
-				bytes = tick * sftpx.ArchiveTickBytes
-				if total > 1 && bytes >= total {
-					bytes = total - 1
+				next := records * sftpx.ArchiveRecordBytes
+				if total > 0 && next >= total {
+					if reachedTotal {
+						return
+					}
+					next = total
+					reachedTotal = true
 				}
+				bytes = next
 			}
-			if kind == "tick" && time.Since(lastEmit) < 200*time.Millisecond {
+			if kind == "tick" && !reachedTotal && time.Since(lastEmit) < 200*time.Millisecond {
 				return
 			}
 			lastEmit = time.Now()

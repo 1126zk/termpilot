@@ -10,7 +10,7 @@ import (
 
 // TarGzCommand 在文件夹旁边生成同名 .tar.gz 的远端命令。
 // 路径按 shell 单引号转义，不直接拼进脚本。
-// 有 GNU tar 时每约 1MB 未压缩数据打一行 TP N，前面先打 TP_TOTAL。
+// 有 GNU tar 时每 100 条 10KB 记录（约 1MB 未压缩数据）打一行 TP <累计记录数>，前面先打 TP_TOTAL。
 func TarGzCommand(dir string) (string, error) {
 	parent, name, dest, err := tarGzPlan(dir)
 	if err != nil {
@@ -31,11 +31,12 @@ if [ "$status" -ne 0 ]; then rm -f %s; exit "$status"; fi
 `, q(dest), q(src), q(dest), q(parent), q(name), q(dest), q(parent), q(name), q(dest)), nil
 }
 
-// ArchiveTickBytes 一条 TP 进度相当于多少未压缩字节（100 个 10KB 记录）。
-const ArchiveTickBytes int64 = 10240 * 100
+// ArchiveRecordBytes GNU tar 的 --checkpoint-action='echo=TP %u' 中，%u 是累计记录数
+// （如 100、200、300…），每条记录的大小即 --record-size=10240 字节。
+const ArchiveRecordBytes int64 = 10240
 
-// ParseArchiveLine 认出进度行。total 为目录字节数，tick 为第几次检查点。
-func ParseArchiveLine(line string) (total, tick int64, kind string, ok bool) {
+// ParseArchiveLine 认出进度行。total 为目录字节数，records 为累计记录数。
+func ParseArchiveLine(line string) (total, records int64, kind string, ok bool) {
 	line = strings.TrimSpace(strings.TrimPrefix(line, "\r"))
 	line = strings.TrimPrefix(line, "tar: ")
 	switch {

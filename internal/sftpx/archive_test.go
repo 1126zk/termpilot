@@ -23,13 +23,16 @@ func TestTarGzCommand(t *testing.T) {
 		}
 	}
 
-	if total, tick, kind, ok := ParseArchiveLine("TP_TOTAL 4096"); !ok || kind != "total" || total != 4096 || tick != 0 {
-		t.Fatalf("总量行: %d %d %s %v", total, tick, kind, ok)
+	if total, records, kind, ok := ParseArchiveLine("TP_TOTAL 4096"); !ok || kind != "total" || total != 4096 || records != 0 {
+		t.Fatalf("总量行: %d %d %s %v", total, records, kind, ok)
 	}
-	if _, tick, kind, ok := ParseArchiveLine("\rTP 3"); !ok || kind != "tick" || tick != 3 {
-		t.Fatalf("进度行: %d %s %v", tick, kind, ok)
+	if _, records, kind, ok := ParseArchiveLine("\rtar: TP 100"); !ok || kind != "tick" || records != 100 {
+		t.Fatalf("进度行: %d %s %v", records, kind, ok)
 	}
-	if got := ArchiveFailText("TP 1\n压缩包已存在\n", "TP_TOTAL 1"); got != "压缩包已存在" {
+	if gotBytes := int64(100) * ArchiveRecordBytes; gotBytes != 1024000 {
+		t.Fatalf("100 条 10KB 记录应约 1MB，got=%d", gotBytes)
+	}
+	if got := ArchiveFailText("tar: TP 100\n压缩包已存在\n", "TP_TOTAL 1"); got != "压缩包已存在" {
 		t.Fatalf("失败原因 = %q", got)
 	}
 
