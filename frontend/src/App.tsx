@@ -46,6 +46,10 @@ export default function App() {
   useEffect(() => window.api.record.onSnapshot((req) => handleRecordSnapshot(req)), [])
   useEffect(() => window.api.record.onRender((job) => handleRecordRender(job)), [])
   useEffect(() => window.api.sftp.onTransfer(useAppStore.getState().onSftpTransfer), [])
+  useEffect(() => {
+    const timer = window.setTimeout(() => void useAppStore.getState().checkUpdate(true), 2000)
+    return () => window.clearTimeout(timer)
+  }, [])
 
   // SSH 终端里的 Alt+V：剪贴板是图片就传到服务器并填入路径，否则原样发给服务器。
   // 本机终端不接手，里面的程序自己能读本机剪贴板

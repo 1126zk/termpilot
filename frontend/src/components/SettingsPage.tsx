@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Cable, Check, Copy, Download, Info, RefreshCw, ScrollText, Server } from 'lucide-react'
+import { Cable, Check, Copy, Download, ExternalLink, Info, RefreshCw, ScrollText, Server } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -32,6 +32,10 @@ export function SettingsPage() {
   const loadMcp = useAppStore((s) => s.loadMcp)
   const saveMcp = useAppStore((s) => s.saveMcp)
   const runtime = useAppStore((s) => s.mcpRuntime)
+  const updateInfo = useAppStore((s) => s.updateInfo)
+  const checkingUpdate = useAppStore((s) => s.checkingUpdate)
+  const updateError = useAppStore((s) => s.updateError)
+  const checkUpdate = useAppStore((s) => s.checkUpdate)
 
   const [pane, setPane] = useState<Pane>('mcp')
   const [form, setForm] = useState<McpSettingsInput>(empty)
@@ -139,6 +143,9 @@ export function SettingsPage() {
           >
             <item.icon className="size-4 shrink-0" />
             {item.label}
+            {item.id === 'about' && updateInfo?.hasUpdate && (
+              <span className="ml-auto size-1.5 rounded-full bg-destructive" />
+            )}
           </button>
         ))}
       </nav>
@@ -288,9 +295,41 @@ export function SettingsPage() {
             )}
 
             {pane === 'about' && (
-              <section className="flex items-center justify-between gap-4">
-                <h2 className="text-base font-medium text-muted-foreground">TermPilot</h2>
-                <span className="text-sm text-muted-foreground">{version ? `v${version}` : ''}</span>
+              <section className="grid gap-4">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex items-baseline gap-2.5">
+                    <h2 className="text-base font-medium text-muted-foreground">TermPilot</h2>
+                    <span className="text-sm text-muted-foreground">{version ? `v${version}` : ''}</span>
+                  </div>
+                  <Button variant="outline" size="sm" disabled={checkingUpdate} onClick={() => void checkUpdate(false)}>
+                    <RefreshCw className={cn(checkingUpdate && 'animate-spin')} />
+                    {checkingUpdate ? '检查中' : '检查更新'}
+                  </Button>
+                </div>
+                {updateError && <p className="text-xs text-destructive">{updateError}</p>}
+                {!updateError && updateInfo && !updateInfo.hasUpdate && (
+                  <p className="text-xs text-muted-foreground">已是最新版本</p>
+                )}
+                {!updateError && updateInfo?.hasUpdate && (
+                  <Card>
+                    <Row
+                      title={`发现新版本 v${updateInfo.latest}`}
+                      detail={
+                        updateInfo.publishedAt ? new Date(updateInfo.publishedAt).toLocaleString() : updateInfo.url
+                      }
+                    >
+                      <Button size="sm" onClick={() => window.runtime.BrowserOpenURL(updateInfo.url)}>
+                        <ExternalLink />
+                        去下载
+                      </Button>
+                    </Row>
+                    {updateInfo.notes && (
+                      <div className="max-h-60 overflow-auto px-4 py-3 text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground select-text">
+                        {updateInfo.notes}
+                      </div>
+                    )}
+                  </Card>
+                )}
               </section>
             )}
         </div>

@@ -3,6 +3,7 @@ import type {
   Appearance,
   CaptureReply,
   CaptureRun,
+  UpdateInfo,
   RecordRenderJob,
   RecordRenderReply,
   RecordSnapshot,
@@ -285,6 +286,7 @@ const api = {
   },
   app: {
     version: () => invoke<string>(IPC.appVersion, []),
+    checkUpdate: () => invoke<UpdateInfo>(IPC.appCheckUpdate, []),
     saveFile: (name: string, dataBase64: string, ext: 'png' | 'svg') =>
       invoke<boolean>(IPC.appSaveFile, [name, dataBase64, ext]),
     takeDir: () => invoke<string>(IPC.appTakeDir, []),

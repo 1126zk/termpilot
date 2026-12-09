@@ -173,6 +173,7 @@ export function TabBar() {
   const hostsOpen = useAppStore((s) => s.hostsOpen)
   const toolsOpen = useAppStore((s) => s.toolsOpen)
   const settingsOpen = useAppStore((s) => s.settingsOpen)
+  const hasUpdate = useAppStore((s) => Boolean(s.updateInfo?.hasUpdate))
   // 截图和面板按钮只为终端服务，不在终端页就不出现
   const terminalActive = Boolean(activeTabId) && !hostsOpen && !toolsOpen && !settingsOpen
   const setHostsOpen = useAppStore((s) => s.setHostsOpen)
@@ -509,12 +510,13 @@ export function TabBar() {
     >
       <button
         type="button"
-        className={cn(topBtn, settingsOpen && 'bg-primary/15 text-primary hover:bg-primary/15 hover:text-primary')}
+        className={cn(topBtn, 'relative', settingsOpen && 'bg-primary/15 text-primary hover:bg-primary/15 hover:text-primary')}
         style={noDrag}
-        title="设置"
+        title={hasUpdate ? '设置（有新版本）' : '设置'}
         onClick={() => setSettingsOpen(true)}
       >
         <Menu className="size-4" strokeWidth={2} />
+        {hasUpdate && <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-destructive" />}
       </button>
       {overflowing && (
         <button type="button" className={topBtn} style={noDrag} disabled={!canLeft} onClick={() => scrollStrip(-1)}>

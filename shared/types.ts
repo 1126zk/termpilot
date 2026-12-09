@@ -562,6 +562,15 @@ export interface RecordRenderReply {
   error?: string
 }
 
+export interface UpdateInfo {
+  current: string
+  latest: string
+  hasUpdate: boolean
+  url: string
+  notes?: string
+  publishedAt?: string
+}
+
 export interface McpSettingsInput {
   enabled: boolean
   port: number

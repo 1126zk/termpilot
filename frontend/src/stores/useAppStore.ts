@@ -17,6 +17,7 @@ import {
   type SftpTransferEvent,
   type Tab,
   type TermStatusEvent,
+  type UpdateInfo,
   type WebInfo
 } from '../../../shared/types'
 import { newTermId } from '../../../shared/ids'
@@ -153,6 +154,9 @@ interface AppState {
   resolvedApp: ResolvedAppTheme
   mcp: McpSettings | null
   mcpRuntime: McpRuntime
+  updateInfo: UpdateInfo | null
+  checkingUpdate: boolean
+  updateError: string
   notice: string | null
 
   loadSessions: () => Promise<void>
@@ -180,6 +184,7 @@ interface AppState {
   loadWebInfo: (sessionId: string, force?: boolean) => void
   saveMcp: (input: McpSettingsInput) => Promise<void>
   setSettingsOpen: (open: boolean) => void
+  checkUpdate: (silent?: boolean) => Promise<void>
   /** sticky 为真时不自动消失（长时间任务的进行态），等下一条提示顶掉 */
   setNotice: (notice: string | null, sticky?: boolean) => void
   deleteSession: (id: string) => Promise<void>
@@ -611,6 +616,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   resolvedApp: unifiedTheme(bootAppearance.theme).dark ? 'dark' : 'light',
   mcp: null,
   mcpRuntime: { running: false, port: MCP_DEFAULT_PORT, clients: 0 },
+  updateInfo: null,
+  checkingUpdate: false,
+  updateError: '',
   notice: null,
 
   loadSessions: async () => {
@@ -821,6 +829,22 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setSettingsOpen: (open) =>
     set(open ? { settingsOpen: true, hostsOpen: false, toolsOpen: false, editing: null } : { settingsOpen: false }),
+
+  checkUpdate: async (silent = false) => {
+    if (get().checkingUpdate) return
+    set(silent ? { checkingUpdate: true } : { checkingUpdate: true, updateError: '' })
+    try {
+      const info = await window.api.app.checkUpdate()
+      set({ updateInfo: info, checkingUpdate: false, updateError: '' })
+    } catch (error) {
+      if (silent) {
+        set({ checkingUpdate: false })
+        return
+      }
+      const msg = error instanceof Error ? error.message : String(error)
+      set({ checkingUpdate: false, updateError: msg || '检查更新失败' })
+    }
+  },
 
   setNotice: (notice, sticky = false) => {
     if (noticeTimer) clearTimeout(noticeTimer)

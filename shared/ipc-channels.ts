@@ -103,6 +103,8 @@ export const IPC = {
   termModeReply: 'term:mode-reply',
 
   appVersion: 'app:version',
+  /** 检查 GitHub 最新 Release */
+  appCheckUpdate: 'app:check-update',
   /** 弹出系统保存框写出前端生成的导出文件（如 Mermaid 导出的 PNG / SVG） */
   appSaveFile: 'app:save-file',
   /** main → renderer，右键打开带了一个目录，前端来取 */
