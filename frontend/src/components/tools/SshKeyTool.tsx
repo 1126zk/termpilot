@@ -157,23 +157,9 @@ export function SshKeyTool() {
 
   return (
     <div className="flex flex-col gap-10">
-      {/* 1. 本机密钥（左） + 2. 读取主机公钥（右），结果在下方全宽展示 */}
+      {/* 1. 读取主机公钥（左） + 2. 本机密钥（右），结果在下方全宽展示 */}
       <div className="flex flex-col gap-4">
         <div className="flex items-start justify-between gap-6">
-          <section className="flex flex-col gap-3">
-            <h3 className="text-sm font-medium text-muted-foreground">本机密钥</h3>
-            <div className="flex items-center gap-2">
-              <Button type="button" size="sm" className="h-8 shrink-0 gap-1.5" disabled={busy} onClick={() => void generate()}>
-                <KeyRound className="size-3.5" />
-                生成密钥对
-              </Button>
-              <Button type="button" size="sm" variant="outline" className="h-8 shrink-0 gap-1.5" disabled={busy} onClick={() => void importPrivate()}>
-                <Upload className="size-3.5" />
-                导入私钥
-              </Button>
-            </div>
-          </section>
-
           <section className="flex flex-col gap-3">
             <h3 className="text-sm font-medium text-muted-foreground">读取主机公钥</h3>
             <div className="flex items-center gap-2">
@@ -211,13 +197,23 @@ export function SshKeyTool() {
               </Button>
             </div>
           </section>
+
+          <section className="flex flex-col gap-3">
+            <h3 className="text-sm font-medium text-muted-foreground">本机密钥</h3>
+            <div className="flex items-center gap-2">
+              <Button type="button" size="sm" className="h-8 shrink-0 gap-1.5" disabled={busy} onClick={() => void generate()}>
+                <KeyRound className="size-3.5" />
+                生成密钥对
+              </Button>
+              <Button type="button" size="sm" variant="outline" className="h-8 shrink-0 gap-1.5" disabled={busy} onClick={() => void importPrivate()}>
+                <Upload className="size-3.5" />
+                导入私钥
+              </Button>
+            </div>
+          </section>
         </div>
 
-        <div className="relative mt-2 flex min-h-24 flex-col gap-3.5 rounded-lg rounded-tr-none bg-muted/50 px-3.5 py-3">
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute right-0 bottom-full h-2 w-72 rounded-t-md bg-muted/50"
-          />
+        <div className="flex min-h-24 flex-col gap-3.5 rounded-lg bg-muted/50 px-3.5 py-3">
           {remoteKeys.length === 0 && (
             <p className="text-sm text-muted-foreground/60">选择主机后在此显示公钥</p>
           )}
