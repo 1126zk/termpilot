@@ -189,6 +189,8 @@ export function FileTree(props: {
   )
 
   useEffect(() => {
+    listingGen.current += 1
+    setBusy(false)
     setRoot('.')
     setEntries([])
     setCache({})

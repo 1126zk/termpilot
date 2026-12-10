@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ArrowRight, X } from 'lucide-react'
+import { ArrowRight, Eraser, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import type { SessionConfig, Tab } from '../../../../shared/types'
@@ -86,7 +86,7 @@ function HostSelect(props: {
   onChange: (id: string) => void
 }) {
   return (
-    <Select value={props.hostId || undefined} onValueChange={props.onChange}>
+    <Select value={props.hostId} onValueChange={props.onChange}>
       <SelectTrigger className="h-8 w-full text-sm">
         <SelectValue placeholder="选择主机" />
       </SelectTrigger>
@@ -292,11 +292,28 @@ export function TransferTool(props: ToolProps & { shown?: boolean }) {
           </div>
         )
       })
+  const clearHosts = () => {
+    left.setHostId('')
+    right.setHostId('')
+  }
   return (
     <div className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden rounded-lg border bg-card">
-      <div className="flex">
+      <div className="flex items-center">
         <div className="min-w-0 flex-1 px-3 pt-3 pb-2">
           <HostSelect sessions={left.sessions} hostId={left.hostId} onChange={left.setHostId} />
+        </div>
+        <div className="shrink-0 pt-3 pb-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-8 gap-1 px-2.5 text-xs text-muted-foreground"
+            disabled={!left.hostId && !right.hostId}
+            onClick={clearHosts}
+          >
+            <Eraser className="size-3.5" />
+            清空
+          </Button>
         </div>
         <div className="min-w-0 flex-1 px-3 pt-3 pb-2">
           <HostSelect sessions={right.sessions} hostId={right.hostId} onChange={right.setHostId} />
