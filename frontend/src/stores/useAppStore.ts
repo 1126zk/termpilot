@@ -1299,9 +1299,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const shown = next.focus === 'secondary' ? next.secondaryView : next.primaryView
     set({
       sessionSplit: { ...get().sessionSplit, [parentId]: next },
-      editorKeyByTerm: editorKeyFor(get().editorKeyByTerm, parentId, shown),
-      // 看到的是文件时关掉运维面板，预览才不会被主栏挡住
-      ...(termIdFromView(shown) ? {} : { opsPanelTermIds: get().opsPanelTermIds.filter((id) => id !== parentId) })
+      editorKeyByTerm: editorKeyFor(get().editorKeyByTerm, parentId, shown)
     })
   },
 
@@ -1373,8 +1371,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
       },
       editorKeyByTerm: editorKeyFor(get().editorKeyByTerm, parentId, viewing),
-      stripDragTermId: parentId,
-      ...(termIdFromView(viewing) ? {} : { opsPanelTermIds: get().opsPanelTermIds.filter((id) => id !== parentId) })
+      stripDragTermId: parentId
     })
   },
 
@@ -1507,8 +1504,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           : get().sessionStatus
       const rightPanelTermIds = get().rightPanelTermIds.map((id) => (id === termId ? keepId : id))
       const rightPanelPaneByTerm = renameKey(get().rightPanelPaneByTerm, termId, keepId)
-      let opsPanelTermIds = get().opsPanelTermIds.map((id) => (id === termId ? keepId : id))
-      if (!termIdFromView(shown)) opsPanelTermIds = opsPanelTermIds.filter((id) => id !== keepId)
+      const opsPanelTermIds = get().opsPanelTermIds.map((id) => (id === termId ? keepId : id))
       set({
         tabs: get().tabs.map((item) => (item.id === termId ? { ...item, id: keepId } : item)),
         activeTabId: get().activeTabId === termId ? keepId : get().activeTabId,
@@ -1644,18 +1640,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     })
   },
 
-  // 文件盖在最上层：没分栏时，开面板把正在看的文件退到后台（标签不丢），不然面板出不来。
-  // 会话分栏留着，面板只占主栏，辅栏的终端和文件不动
+  // 运维面板独立占左侧，开关不影响正在查看的文件和分栏。
   toggleOpsPanel: (termId) => {
     const open = get().opsPanelTermIds
-    if (open.includes(termId)) {
-      set({ opsPanelTermIds: open.filter((id) => id !== termId) })
-      return
-    }
-    const splitOn = !!get().sessionSplit[termId]
     set({
-      opsPanelTermIds: [...open, termId],
-      ...(splitOn ? {} : { editorKeyByTerm: withoutKey(get().editorKeyByTerm, termId) })
+      opsPanelTermIds: open.includes(termId) ? open.filter((id) => id !== termId) : [...open, termId]
     })
   },
 
@@ -1683,11 +1672,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     const existing = tabs.find((t) => t.key === key)
     const pane = get().sessionSplit[termId]
     const place = (editorTabs: EditorTab[]) => {
-      const opsPanelTermIds = get().opsPanelTermIds.filter((id) => id !== termId)
       const alive = new Set(editorTabs.map((tab) => tab.key))
       const keep = (id: string) => termIdFromView(id) !== null || alive.has(id)
       // 窗口分栏和标签内分栏互斥，文件只能盖住这一栏
-      if (get().split) return { editorKeyByTerm: { ...get().editorKeyByTerm, [termId]: key }, opsPanelTermIds }
+      if (get().split) return { editorKeyByTerm: { ...get().editorKeyByTerm, [termId]: key } }
       const secondary = pane ? pane.secondary.filter(keep) : []
       // 没有分栏时文件盖住整栏。已经并回一栏的也不再拆开；另开的终端还在时，文件留在这一栏里切换
       if (!pane || secondary.length === 0) {
@@ -1697,8 +1685,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           delete sessionSplit[termId]
           return {
             sessionSplit,
-            editorKeyByTerm: { ...get().editorKeyByTerm, [termId]: key },
-            opsPanelTermIds
+            editorKeyByTerm: { ...get().editorKeyByTerm, [termId]: key }
           }
         }
         const order = stripOrder(pane).filter((id) => keep(id))
@@ -1713,8 +1700,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
         return {
           sessionSplit: { ...get().sessionSplit, [termId]: next },
-          editorKeyByTerm: { ...get().editorKeyByTerm, [termId]: key },
-          opsPanelTermIds
+          editorKeyByTerm: { ...get().editorKeyByTerm, [termId]: key }
         }
       }
       // 已在某侧打开着的文件：原地激活那一侧，不跨竖线硬拽过来
@@ -1729,8 +1715,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
         return {
           sessionSplit: { ...get().sessionSplit, [termId]: next },
-          editorKeyByTerm: { ...get().editorKeyByTerm, [termId]: key },
-          opsPanelTermIds
+          editorKeyByTerm: { ...get().editorKeyByTerm, [termId]: key }
         }
       }
       const left = stripOrder(pane).filter((id) => keep(id) && !secondary.includes(id))
@@ -1741,15 +1726,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (!placed) {
         return {
           ...releaseSideTerms(get(), termId),
-          editorKeyByTerm: { ...get().editorKeyByTerm, [termId]: key },
-          opsPanelTermIds
+          editorKeyByTerm: { ...get().editorKeyByTerm, [termId]: key }
         }
       }
       const shown = placed.focus === 'secondary' ? placed.secondaryView : placed.primaryView
       return {
         sessionSplit: { ...get().sessionSplit, [termId]: placed },
-        editorKeyByTerm: editorKeyFor(get().editorKeyByTerm, termId, shown),
-        opsPanelTermIds
+        editorKeyByTerm: editorKeyFor(get().editorKeyByTerm, termId, shown)
       }
     }
     if (existing) {
@@ -1827,8 +1810,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   activateEditorTab: (termId, key) =>
     set({
-      editorKeyByTerm: key ? { ...get().editorKeyByTerm, [termId]: key } : withoutKey(get().editorKeyByTerm, termId),
-      ...(key ? { opsPanelTermIds: get().opsPanelTermIds.filter((id) => id !== termId) } : {})
+      editorKeyByTerm: key ? { ...get().editorKeyByTerm, [termId]: key } : withoutKey(get().editorKeyByTerm, termId)
     }),
   setEditorDirty: (key, dirty) =>
     set({
