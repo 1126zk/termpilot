@@ -13,6 +13,7 @@ import { isImage } from './RemoteEditor'
 import { TREE_PATH_MIME } from '../terminal/dropPath'
 import { beginTreeMove, finishTreeMove, noteTreeMoveDrop, treeMoveActive } from '../treeMove'
 import { PanelConfirm, PanelDialog, useMenuAction } from './PanelDialog'
+import { focusedTermId } from './SnippetsPanel'
 import { DROP_TARGET_STYLE, dropDirAt, registerDropTree } from '../fileDrop'
 import type { RemoteFile, RemoveProgressEvent, Tab } from '../../../shared/types'
 import { MAX_EDIT_BYTES } from '../../../shared/file-listing'
@@ -1105,8 +1106,9 @@ export function FileTree(props: {
             onClick={() => {
               void (async () => {
                 if (!tab) return
+                const termId = focusedTermId(tab.id) ?? tab.id
                 try {
-                  const dir = await window.api.term.cwd(tab.id)
+                  const dir = await window.api.term.cwd(termId)
                   if (!dir) {
                     setNotice('识别不到终端当前目录')
                     return
