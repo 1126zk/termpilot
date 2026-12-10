@@ -40,7 +40,7 @@ const tools: ToolDef[] = [
   { id: 'totp', name: '2FA', component: TotpTool },
   { id: 'sshkey', name: '密钥管理', component: SshKeyTool },
   { id: 'speed', name: '网络状态', component: NetworkTool },
-  { id: 'preview', name: '预览', component: PreviewViewer },
+  { id: 'preview', name: '预览', component: PreviewViewer, fill: true },
   { id: 'transfer', name: '互传', component: TransferTool, wide: true }
 ]
 

@@ -1,7 +1,7 @@
 import { useAppStore } from '../stores/useAppStore'
 
 const MIN_SCALE = 0.2
-const MAX_SCALE = 4
+const MAX_SCALE = 8
 const EXPORT_PAD = 24
 const EXPORT_MAX_EDGE = 8192
 
@@ -145,10 +145,14 @@ async function exportMermaid(container: HTMLElement, svg: SVGSVGElement, format:
 }
 
 export function mountMermaidViewport(container: HTMLElement, actions: MermaidViewportAction[] = []): void {
+  container.classList.add('overflow-hidden')
+  const stage = document.createElement('div')
+  stage.className = 'absolute inset-0 overflow-hidden cursor-grab'
   const content = document.createElement('div')
-  content.className = 'absolute inset-0 cursor-grab'
+  content.className = 'absolute top-0 left-0'
   while (container.firstChild) content.appendChild(container.firstChild)
-  container.appendChild(content)
+  stage.appendChild(content)
+  container.appendChild(stage)
 
   const svg = content.querySelector('svg')
 
@@ -241,8 +245,18 @@ export function mountMermaidViewport(container: HTMLElement, actions: MermaidVie
   let x = 0
   let y = 0
   const box = svg?.viewBox.baseVal
-  const baseWidth = box?.width ? Math.min(container.clientWidth || box.width, box.width) : 0
-  const baseHeight = box?.width ? box.height * (baseWidth / box.width) : 0
+  const pad = 16
+  let baseWidth = 0
+  let baseHeight = 0
+  if (box && box.width > 0 && box.height > 0) {
+    const cw = container.clientWidth
+    const ch = container.clientHeight
+    const maxW = cw > pad * 2 ? cw - pad * 2 : cw || box.width
+    const maxH = ch > pad * 2 ? ch - pad * 2 : ch || box.height
+    const fit = Math.min(1, maxW / box.width, maxH / box.height)
+    baseWidth = box.width * fit
+    baseHeight = box.height * fit
+  }
   if (svg) svg.style.maxWidth = 'none'
   const center = () => {
     x = (container.clientWidth - baseWidth) / 2
@@ -277,15 +291,15 @@ export function mountMermaidViewport(container: HTMLElement, actions: MermaidVie
   controls.addEventListener('pointerdown', (event) => event.stopPropagation())
 
   let drag: { pointerId: number; startX: number; startY: number; x: number; y: number } | null = null
-  content.addEventListener('pointerdown', (event) => {
+  stage.addEventListener('pointerdown', (event) => {
     if (event.button !== 0) return
     event.preventDefault()
     drag = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, x, y }
-    content.setPointerCapture(event.pointerId)
-    content.classList.add('cursor-grabbing')
-    content.classList.remove('cursor-grab')
+    stage.setPointerCapture(event.pointerId)
+    stage.classList.add('cursor-grabbing')
+    stage.classList.remove('cursor-grab')
   })
-  content.addEventListener('pointermove', (event) => {
+  stage.addEventListener('pointermove', (event) => {
     if (!drag || drag.pointerId !== event.pointerId) return
     x = drag.x + event.clientX - drag.startX
     y = drag.y + event.clientY - drag.startY
@@ -294,13 +308,13 @@ export function mountMermaidViewport(container: HTMLElement, actions: MermaidVie
   const endDrag = (event: PointerEvent) => {
     if (!drag || drag.pointerId !== event.pointerId) return
     drag = null
-    content.classList.add('cursor-grab')
-    content.classList.remove('cursor-grabbing')
+    stage.classList.add('cursor-grab')
+    stage.classList.remove('cursor-grabbing')
   }
-  content.addEventListener('pointerup', endDrag)
-  content.addEventListener('pointercancel', endDrag)
-  content.addEventListener('dblclick', reset)
-  content.addEventListener('wheel', (event) => {
+  stage.addEventListener('pointerup', endDrag)
+  stage.addEventListener('pointercancel', endDrag)
+  stage.addEventListener('dblclick', reset)
+  stage.addEventListener('wheel', (event) => {
     event.preventDefault()
     const rect = container.getBoundingClientRect()
     zoomAt(event.deltaY > 0 ? 1 / 1.12 : 1.12, event.clientX - rect.left, event.clientY - rect.top)

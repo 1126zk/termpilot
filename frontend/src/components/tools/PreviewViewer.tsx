@@ -239,7 +239,7 @@ export function PreviewViewer(props: ToolProps) {
   }, [mode, mermaidCode, markdownCode, tick, diagramOnly])
 
   return (
-    <div ref={splitRef} className={cn('flex flex-row', diagramOnly ? 'min-h-0 flex-1' : 'h-96')}>
+    <div ref={splitRef} className="flex min-h-0 flex-1 flex-row">
       <div className="flex min-w-0 flex-col overflow-hidden rounded-r-md" style={{ width: `${ratio * 100}%` }}>
         <div className="flex shrink-0 items-center gap-1 border-b border-border/60 bg-muted px-2 py-1 text-sm">
           {(['mermaid', 'markdown'] as const).map((m) => (
@@ -276,7 +276,7 @@ export function PreviewViewer(props: ToolProps) {
         </div>
       </div>
       <div className="w-1 shrink-0 cursor-col-resize" onPointerDown={startSplitDrag} />
-      <div className="relative min-h-0 flex-1 bg-background">
+      <div className="relative min-h-0 flex-1 overflow-hidden bg-background">
         {mode === 'markdown' && (
           <div className="absolute top-2 right-4 z-20 flex items-center rounded-md border bg-card/95 shadow-sm">
             <button
@@ -290,7 +290,10 @@ export function PreviewViewer(props: ToolProps) {
           </div>
         )}
         <div className={cn('h-full', mode === 'markdown' && 'overflow-y-auto')}>
-          <div ref={containerRef} className={mode === 'markdown' ? 'markdown-body px-4 py-3' : 'relative h-full select-none'} />
+          <div
+            ref={containerRef}
+            className={mode === 'markdown' ? 'markdown-body px-4 py-3' : 'relative h-full overflow-hidden select-none'}
+          />
         </div>
       </div>
     </div>
