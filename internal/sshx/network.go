@@ -78,10 +78,7 @@ func (s *ExecService) MeasureNetwork(ctx context.Context, sessionID string, on f
 	}
 
 	started := time.Now()
-	probeFn := func() error {
-		_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
-		return err
-	}
+	probeFn := conn.Ping
 
 	res, err := runNetworkProbes(ctx, probeConfig{
 		count:            networkProbeCount,
@@ -119,7 +116,8 @@ type probeConfig struct {
 	interval         time.Duration
 	timeout          time.Duration
 	maxConsecTimeout int
-	probe            func() error
+	// probe 返回本次往返耗时，由实现方在真正发出时开始计时。
+	probe func() (time.Duration, error)
 }
 
 type probeState struct {
@@ -143,11 +141,10 @@ func runNetworkProbes(ctx context.Context, cfg probeConfig, onTick func(probeSta
 
 	startProbe := func() chan probeOutcome {
 		ch := make(chan probeOutcome, 1)
-		t0 := time.Now()
 		go func() {
-			err := cfg.probe()
+			rtt, err := cfg.probe()
 			ch <- probeOutcome{
-				rttMs: float64(time.Since(t0)) / float64(time.Millisecond),
+				rttMs: float64(rtt) / float64(time.Millisecond),
 				err:   err,
 			}
 		}()
@@ -327,7 +324,8 @@ func calcJitter(rtts []float64) float64 {
 }
 
 // singleSocketSSCommand 仅按当前 SSH 四元组端口过滤 ss 输出，避免全量拉取导致大连接数机器截断。
-const singleSocketSSCommand = `sh -c 'set -- $SSH_CONNECTION; [ $# -eq 4 ] || exit 1; case "$2$4" in *[!0-9]*) exit 1;; esac; printf "CONN %s %s %s %s\n" "$1" "$2" "$3" "$4"; SS=$(command -v ss 2>/dev/null); for p in /usr/sbin/ss /sbin/ss /bin/ss /usr/bin/ss; do [ -n "$SS" ] && break; [ -x "$p" ] && SS=$p; done; [ -n "$SS" ] || exit 2; "$SS" -H -t -i -n state established "( sport = :$4 and dport = :$2 )" 2>/dev/null || "$SS" -H -t -i -n state established "sport = :$4" "dport = :$2"'`
+// 不加 -H：iproute2 4.12 之前没有这个参数，表头交给 parseSS 跳过。
+const singleSocketSSCommand = `sh -c 'set -- $SSH_CONNECTION; [ $# -eq 4 ] || exit 1; case "$2$4" in *[!0-9]*) exit 1;; esac; printf "CONN %s %s %s %s\n" "$1" "$2" "$3" "$4"; SS=$(command -v ss 2>/dev/null); for p in /usr/sbin/ss /sbin/ss /bin/ss /usr/bin/ss; do [ -n "$SS" ] && break; [ -x "$p" ] && SS=$p; done; [ -n "$SS" ] || exit 2; "$SS" -t -i -n state established "( sport = :$4 and dport = :$2 )" 2>/dev/null || "$SS" -t -i -n state established "sport = :$4" "dport = :$2"'`
 
 func readCurrentTCPSnapshot(ctx context.Context, client *ssh.Client) (snap tcpSnap, from, to string, ok bool) {
 	text, err := collectOutput(ctx, client, singleSocketSSCommand, networkSSTimeout, 32*1024)

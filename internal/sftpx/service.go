@@ -497,7 +497,7 @@ func closeIfDead(conn *sshx.Conn) bool {
 		return false
 	}
 	dead, _ := withTimeout(func() (bool, error) {
-		_, _, err := conn.Client.SendRequest("keepalive@openssh.com", true, nil)
+		_, err := conn.Ping()
 		return err != nil, nil
 	}, 5*time.Second, "")
 	if dead {

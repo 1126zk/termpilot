@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -80,6 +81,19 @@ func TestParseCurrentTCPSnapshot(t *testing.T) {
 	if !ok || snap.hasSegments {
 		t.Fatalf("老内核应匹配 socket 但 hasSegments=false: ok=%v snap=%+v", ok, snap)
 	}
+
+	// 不带 -H 时 ss 会输出表头，必须被跳过
+	withHeader := "CONN 100.64.0.3 58241 10.222.65.221 22\n" +
+		"Recv-Q Send-Q Local Address:Port Peer Address:Port\n" +
+		"0 0 10.222.65.221:22 100.64.0.3:58241\n" +
+		"\t cubic rtt:20/1 data_segs_out:50 retrans:0/1\n"
+	snap, _, _, ok = parseCurrentTCPSnapshot(withHeader)
+	if !ok || snap.segments != 50 || snap.retrans != 1 {
+		t.Fatalf("带表头的 ss 输出应正常解析: ok=%v snap=%+v", ok, snap)
+	}
+	if strings.Contains(singleSocketSSCommand, " -H ") {
+		t.Fatal("ss 不应带 -H，老版 iproute2 不支持")
+	}
 }
 
 func TestBuildNetworkReportStatsAndTCP(t *testing.T) {
@@ -125,10 +139,10 @@ func TestRunNetworkProbesNormalAndTimeout(t *testing.T) {
 		interval:         5 * time.Millisecond,
 		timeout:          100 * time.Millisecond,
 		maxConsecTimeout: 3,
-		probe: func() error {
+		probe: func() (time.Duration, error) {
 			calls.Add(1)
 			time.Sleep(2 * time.Millisecond)
-			return nil
+			return 2 * time.Millisecond, nil
 		},
 	}, func(probeState) { ticks++ })
 	if err != nil {
@@ -145,13 +159,13 @@ func TestRunNetworkProbesNormalAndTimeout(t *testing.T) {
 		interval:         0,
 		timeout:          30 * time.Millisecond,
 		maxConsecTimeout: 3,
-		probe: func() error {
+		probe: func() (time.Duration, error) {
 			if calls.Add(1) == 1 {
 				time.Sleep(45 * time.Millisecond) // 第 1 次超过 30ms 超时，但在第 2 轮等待内返回
-				return nil
+				return 45 * time.Millisecond, nil
 			}
 			time.Sleep(2 * time.Millisecond)
-			return nil
+			return 2 * time.Millisecond, nil
 		},
 	}, nil)
 	if err != nil {
@@ -175,10 +189,10 @@ func TestRunNetworkProbesNormalAndTimeout(t *testing.T) {
 		interval:         0,
 		timeout:          15 * time.Millisecond,
 		maxConsecTimeout: 3,
-		probe: func() error {
+		probe: func() (time.Duration, error) {
 			calls.Add(1)
 			<-release
-			return nil
+			return 0, nil
 		},
 	}, nil)
 	if err != nil {
@@ -195,7 +209,7 @@ func TestRunNetworkProbesNormalAndTimeout(t *testing.T) {
 		interval:         0,
 		timeout:          50 * time.Millisecond,
 		maxConsecTimeout: 3,
-		probe:            func() error { return wantErr },
+		probe:            func() (time.Duration, error) { return 0, wantErr },
 	}, nil)
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("err=%v, want %v", err, wantErr)
@@ -209,9 +223,67 @@ func TestRunNetworkProbesNormalAndTimeout(t *testing.T) {
 		interval:         0,
 		timeout:          50 * time.Millisecond,
 		maxConsecTimeout: 3,
-		probe:            func() error { return nil },
+		probe:            func() (time.Duration, error) { return 0, nil },
 	}, nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err=%v, want context.Canceled", err)
+	}
+}
+
+func TestRunNetworkProbesUsesReportedRTT(t *testing.T) {
+	// 探针在本机排队的时间不算进 RTT，只认 probe 自己报的耗时
+	state, err := runNetworkProbes(context.Background(), probeConfig{
+		count:            2,
+		interval:         0,
+		timeout:          200 * time.Millisecond,
+		maxConsecTimeout: 3,
+		probe: func() (time.Duration, error) {
+			time.Sleep(30 * time.Millisecond)
+			return 1500 * time.Microsecond, nil
+		},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.rtts) != 2 || state.rtts[0] != 1.5 || state.rtts[1] != 1.5 {
+		t.Fatalf("rtts=%v, want [1.5 1.5]", state.rtts)
+	}
+}
+
+func TestPingExcludesQueueBehindKeepalive(t *testing.T) {
+	server := newTestSSHServer(t, "u", "pw")
+	host, port := server.addr()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := Dial(ctx, &SessionConfig{
+		Host: host, Port: port, Username: "u",
+		Options: &ConnectOptions{KeepaliveIntervalMs: new(int)},
+	}, "pw", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if conn.pinger == nil {
+		t.Fatal("拨号后应带 pinger")
+	}
+
+	// 模拟一个卡住 120ms 的保活心跳占着队列
+	const hold = 120 * time.Millisecond
+	conn.pinger.mu.Lock()
+	go func() {
+		time.Sleep(hold)
+		conn.pinger.mu.Unlock()
+	}()
+	start := time.Now()
+	rtt, err := conn.Ping()
+	wall := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wall < hold {
+		t.Fatalf("Ping 应排在保活后面: wall=%v", wall)
+	}
+	if rtt >= hold/2 {
+		t.Fatalf("RTT 不应包含排队时间: rtt=%v wall=%v", rtt, wall)
 	}
 }

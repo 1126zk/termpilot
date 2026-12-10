@@ -33,6 +33,40 @@ type Conn struct {
 	jumps  []*ssh.Client
 	// keepaliveDead 本机保活判死并主动关掉连接。Wait 返回的错误看不出是谁关的，靠这个标记。
 	keepaliveDead *atomic.Bool
+	// pinger 与 Client 上的保活心跳共用，测网探针经它排队。
+	pinger *pinger
+}
+
+// pinger 串行化本机在同一条 SSH 连接上发出的心跳。x/crypto/ssh 一次只放行一个
+// global request，后来的在库里排队等前一个回包；先在这里排好队，耗时才能从真正发出时算起。
+type pinger struct {
+	client *ssh.Client
+	mu     sync.Mutex
+}
+
+func newPinger(client *ssh.Client) *pinger {
+	return &pinger{client: client}
+}
+
+func (p *pinger) ping() (time.Duration, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	start := time.Now()
+	_, _, err := p.client.SendRequest("keepalive@openssh.com", true, nil)
+	return time.Since(start), err
+}
+
+// Ping 发一次协议层心跳，返回从发出到收到回应的耗时，不含排在本机其它心跳后面的等待。
+func (c *Conn) Ping() (time.Duration, error) {
+	if c == nil || c.Client == nil {
+		return 0, errors.New("连接未建立")
+	}
+	if c.pinger != nil && c.pinger.client == c.Client {
+		return c.pinger.ping()
+	}
+	start := time.Now()
+	_, _, err := c.Client.SendRequest("keepalive@openssh.com", true, nil)
+	return time.Since(start), err
 }
 
 // KeepaliveDead 这次断开是本机保活失败后主动关的。
@@ -92,12 +126,14 @@ func Dial(ctx context.Context, session *SessionConfig, secret string, jumpSecret
 			return nil, authError(err, session.UseKey)
 		}
 		dead := &atomic.Bool{}
-		startKeepalive(client, options, dead)
-		return &Conn{Client: client, keepaliveDead: dead}, nil
+		p := newPinger(client)
+		startKeepalive(p, options, dead)
+		return &Conn{Client: client, keepaliveDead: dead, pinger: p}, nil
 	}
 
 	var jumps []*ssh.Client
 	var lastDead *atomic.Bool
+	var lastPinger *pinger
 	closeJumps := func() {
 		for _, jump := range jumps {
 			_ = jump.Close()
@@ -139,7 +175,8 @@ func Dial(ctx context.Context, session *SessionConfig, secret string, jumpSecret
 			}
 		}
 		lastDead = &atomic.Bool{}
-		startKeepalive(client, options, lastDead)
+		lastPinger = newPinger(client)
+		startKeepalive(lastPinger, options, lastDead)
 		jumps = append(jumps, client)
 
 		nextHost, nextPort := session.Host, or22(session.Port)
@@ -159,7 +196,7 @@ func Dial(ctx context.Context, session *SessionConfig, secret string, jumpSecret
 				closeJumps()
 				return nil, fmt.Errorf("跳板无法转到目标机: %v（shell 回退也失败: %v）", err, shellErr)
 			}
-			return &Conn{Client: client, Shell: shell, jumps: jumps, keepaliveDead: lastDead}, nil
+			return &Conn{Client: client, Shell: shell, jumps: jumps, keepaliveDead: lastDead, pinger: lastPinger}, nil
 		}
 		closeJumps()
 		return nil, fmt.Errorf("跳板无法转到目标机: %w", err)
@@ -180,7 +217,8 @@ func Dial(ctx context.Context, session *SessionConfig, secret string, jumpSecret
 		return nil, authError(err, session.UseKey)
 	}
 	dead := &atomic.Bool{}
-	startKeepalive(client, options, dead)
+	p := newPinger(client)
+	startKeepalive(p, options, dead)
 	// 目标连接断开时顺带关掉整条跳板链（对应 TS 里 client.on('close') 回收 opened）。
 	go func() {
 		_ = client.Conn.Wait()
@@ -188,7 +226,7 @@ func Dial(ctx context.Context, session *SessionConfig, secret string, jumpSecret
 			_ = jump.Close()
 		}
 	}()
-	return &Conn{Client: client, jumps: jumps, keepaliveDead: dead}, nil
+	return &Conn{Client: client, jumps: jumps, keepaliveDead: dead, pinger: p}, nil
 }
 
 // dialHop 一跳的拨号参数。Password 为空表示只靠 keyboard-interactive 应答（可能答空串）。
@@ -361,7 +399,7 @@ func handshake(conn net.Conn, cfg *ssh.ClientConfig) (*ssh.Client, error) {
 // startKeepalive 对应 ssh2 的 keepaliveInterval/keepaliveCountMax：
 // 每隔 interval 发一个协议层心跳，连续 countMax 次没回应就判死关连接。
 // options 里显式给了 0 表示关掉。默认 15s / 4 次。
-func startKeepalive(client *ssh.Client, options *ConnectOptions, dead *atomic.Bool) {
+func startKeepalive(p *pinger, options *ConnectOptions, dead *atomic.Bool) {
 	intervalMs, countMax := 15000, 4
 	if options != nil {
 		if options.KeepaliveIntervalMs != nil {
@@ -382,7 +420,7 @@ func startKeepalive(client *ssh.Client, options *ConnectOptions, dead *atomic.Bo
 		for range ticker.C {
 			replied := make(chan error, 1)
 			go func() {
-				_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
+				_, err := p.ping()
 				replied <- err
 			}()
 			select {
@@ -400,7 +438,7 @@ func startKeepalive(client *ssh.Client, options *ConnectOptions, dead *atomic.Bo
 				if dead != nil {
 					dead.Store(true)
 				}
-				_ = client.Close()
+				_ = p.client.Close()
 				return
 			}
 		}
