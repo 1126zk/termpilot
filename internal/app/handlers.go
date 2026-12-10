@@ -144,7 +144,7 @@ func (a *App) hSessionNetwork(args []interface{}) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	return a.exec.MeasureNetwork(id, func(tick sshx.NetworkTick) {
+	return a.exec.MeasureNetwork(a.ctx, id, func(tick sshx.NetworkTick) {
 		a.emit("session:network-progress", map[string]interface{}{
 			"id":     id,
 			"ratio":  tick.Ratio,

@@ -144,10 +144,15 @@ export interface NetworkTick {
 
 export interface NetworkReport {
   latencyMs: number
+  latencyP95Ms: number
   latencyMinMs: number
   latencyMaxMs: number
   baseLatencyMs: number
   jitterMs: number
+  probesSent: number
+  probesFailed: number
+  tcpAvailable: boolean
+  viaJump: boolean
   sampleSegments: number
   sampleRetrans: number
   totalSegments: number

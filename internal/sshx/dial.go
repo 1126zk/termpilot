@@ -40,6 +40,11 @@ func (c *Conn) KeepaliveDead() bool {
 	return c != nil && c.keepaliveDead != nil && c.keepaliveDead.Load()
 }
 
+// HasJumps 是否经过跳板机（含跳板 shell 回退）。
+func (c *Conn) HasJumps() bool {
+	return c != nil && (len(c.jumps) > 0 || c.Shell != nil)
+}
+
 // Close 关掉整条链路（目标客户端 + 每一跳跳板），对应 TS 的 endJump + client.end()。
 func (c *Conn) Close() {
 	if c.Shell != nil {

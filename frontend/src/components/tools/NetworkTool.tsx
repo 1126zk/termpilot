@@ -23,19 +23,28 @@ function formatRange(report: NetworkReport | null): string {
   return `${formatMs(report.latencyMinMs)}～${formatMs(report.latencyMaxMs)}`
 }
 
+function formatTimeouts(report: NetworkReport | null): string {
+  if (!report || report.probesSent <= 0) return '—'
+  return `${report.probesFailed}/${report.probesSent}`
+}
+
 function formatSampleRetrans(report: NetworkReport | null, compact = false): string {
-  if (!report) return '—'
-  if (report.sampleSegments === 0) return '无新数据'
+  if (!report || !report.tcpAvailable || report.sampleSegments === 0) return '—'
   const pct = (report.sampleRetrans * 100) / report.sampleSegments
   const counts = `${report.sampleRetrans}/${report.sampleSegments}`
   return compact ? `${counts}（${pct.toFixed(1)}%）` : `${counts} 段（${pct.toFixed(1)}%）`
 }
 
-function formatTotalRetrans(report: NetworkReport | null, compact = false): string {
-  if (!report || report.totalSegments === 0) return '—'
+function formatTotalRetrans(report: NetworkReport | null): string {
+  if (!report || !report.tcpAvailable || report.totalSegments === 0) return ''
   const pct = (report.totalRetrans * 100) / report.totalSegments
-  const counts = `${report.totalRetrans}/${report.totalSegments}`
-  return compact ? `${counts}（${pct.toFixed(1)}%）` : `${counts} 段（${pct.toFixed(1)}%）`
+  return `累计重传 ${report.totalRetrans}/${report.totalSegments} 段（${pct.toFixed(1)}%）`
+}
+
+function retransHelp(report: NetworkReport): string {
+  if (report.viaJump) return '跳板连接不统计末跳 TCP 重传'
+  if (!report.tcpAvailable) return '服务端不支持 ss 重传统计'
+  return formatTotalRetrans(report)
 }
 
 function formatWhen(at?: number): string {
@@ -55,26 +64,48 @@ type Tone = 'good' | 'warn' | 'bad' | 'unknown'
 type Assessment = { label: string; reason: string; tone: Tone }
 
 function assess(report: NetworkReport | null): Assessment {
-  if (!report || report.latencyMs < 0) {
+  if (!report || (report.samples === 0 && report.probesFailed === 0)) {
     return { label: '无法完整判断', reason: '没有采到有效的延迟数据', tone: 'unknown' }
   }
+  if (report.samples === 0 && report.probesFailed > 0) {
+    return { label: '卡', reason: `探测全部超时（${formatTimeouts(report)}）`, tone: 'bad' }
+  }
+
   const severe: string[] = []
   const caution: string[] = []
-  const min = report.latencyMinMs >= 0 ? report.latencyMinMs : report.latencyMs
-  const max = report.latencyMaxMs >= 0 ? report.latencyMaxMs : report.latencyMs
-  const spread = Math.max(0, max - min)
-  if (min >= 250 || report.latencyMs >= 400) severe.push(`延迟高（当前 ${formatMs(report.latencyMs)}）`)
-  else if (min >= 120 || report.latencyMs >= 250) caution.push(`延迟偏高（当前 ${formatMs(report.latencyMs)}）`)
-  if (report.jitterMs >= 100 || spread >= 300) severe.push(`延迟波动大（${formatMs(report.jitterMs)}）`)
-  else if (report.jitterMs >= 30 || spread >= 80) caution.push(`延迟有波动（${formatMs(report.jitterMs)}）`)
 
-  const retransRate = report.sampleSegments > 0 ? report.sampleRetrans / report.sampleSegments : 0
-  const severeRetrans =
-    (report.sampleRetrans >= 2 && retransRate >= 0.1) || (report.sampleRetrans >= 3 && retransRate >= 0.05)
-  if (severeRetrans) {
-    severe.push(`本次重传严重（${formatSampleRetrans(report)}），可能存在丢包或拥塞`)
-  } else if (report.sampleRetrans > 0) {
-    caution.push(`本次出现重传（${formatSampleRetrans(report)}）`)
+  const failRate = report.probesSent > 0 ? report.probesFailed / report.probesSent : 0
+  if (report.probesFailed >= 2 || failRate >= 0.1) {
+    severe.push(`探测超时（${formatTimeouts(report)}）`)
+  } else if (report.probesFailed > 0) {
+    caution.push(`出现 ${report.probesFailed} 次探测超时`)
+  }
+
+  const p95 = report.latencyP95Ms >= 0 ? report.latencyP95Ms : report.latencyMs
+  if (report.latencyMs >= 250 || p95 >= 450) {
+    severe.push(`延迟高（中位 ${formatMs(report.latencyMs)}，P95 ${formatMs(p95)}）`)
+  } else if (report.latencyMs >= 120 || p95 >= 250) {
+    caution.push(`延迟偏高（中位 ${formatMs(report.latencyMs)}，P95 ${formatMs(p95)}）`)
+  }
+
+  const tailSpread = report.latencyMinMs >= 0 ? Math.max(0, p95 - report.latencyMinMs) : 0
+  if (report.jitterMs >= 60 || tailSpread >= 200) {
+    severe.push(`延迟波动大（抖动 ${formatMs(report.jitterMs)}）`)
+  } else if (report.jitterMs >= 20 || tailSpread >= 80) {
+    caution.push(`延迟有波动（抖动 ${formatMs(report.jitterMs)}）`)
+  }
+
+  if (report.tcpAvailable && report.sampleSegments > 0) {
+    const retransRate = report.sampleRetrans / report.sampleSegments
+    const severeRetrans = report.sampleSegments >= 20 && report.sampleRetrans >= 3 && retransRate >= 0.05
+    const cautionRetrans =
+      (report.sampleSegments >= 20 && report.sampleRetrans >= 2 && retransRate >= 0.015) ||
+      (report.sampleSegments < 20 && report.sampleRetrans >= 3)
+    if (severeRetrans) {
+      severe.push(`下行重传严重（${formatSampleRetrans(report)}）`)
+    } else if (cautionRetrans) {
+      caution.push(`下行出现重传（${formatSampleRetrans(report)}）`)
+    }
   }
 
   if (severe.length > 0) {
@@ -83,10 +114,11 @@ function assess(report: NetworkReport | null): Assessment {
   if (caution.length > 0) {
     return { label: '可能卡', reason: caution.join('；'), tone: 'warn' }
   }
-  if (report.sampleSegments === 0) {
-    return { label: '无法完整判断', reason: '延迟和波动正常，但本次没有新数据，无法判断当前重传', tone: 'unknown' }
+  return {
+    label: '不卡',
+    reason: `中位延迟 ${formatMs(report.latencyMs)}，波动小，无超时`,
+    tone: 'good'
   }
-  return { label: '不卡', reason: '延迟低且稳定，本次没有重传', tone: 'good' }
 }
 
 const toneText: Record<Tone, string> = {
@@ -105,13 +137,13 @@ const toneBox: Record<Tone, string> = {
 
 const columns = [
   { label: '时间', help: '本次检测完成的时间' },
-  { label: '延迟', help: '最近一次采样的往返延迟（RTT），由服务器 TCP 内核平滑计算' },
-  { label: '采样范围', help: '本次约 10 秒采样中，RTT 的最低值和最高值' },
-  { label: '延迟波动', help: 'TCP 内核维护的 RTT 平均偏差，越大表示延迟越不稳定' },
-  { label: '采样期重传', help: '本次检测新增的重传数据段 / 新增发送数据段；无新数据时不能判断当前重传' },
-  { label: '历史最低', help: '这条连接建立以来观察到的最低 RTT' },
-  { label: '累计重传', help: '这条连接建立以来的累计重传数据段 / 累计发送数据段，只作历史参考' },
-  { label: '结论', help: '根据本次延迟、波动和重传分别判断；重传不等同于物理链路丢包' }
+  { label: '中位延迟', help: '本机到目标主机端到端 SSH 往返延迟的中位数（P50）' },
+  { label: 'P95', help: '95% 探针低于此延迟，反映偶发卡顿与长尾抖动' },
+  { label: '范围', help: '本次多次探测的最低与最高 RTT' },
+  { label: '抖动', help: '相邻探针 RTT 差值的平均值，越大越不稳定' },
+  { label: '超时', help: '单次探测超过 2.5 秒未响应的次数 / 总探测次数' },
+  { label: 'TCP 重传', help: '直连 Linux 主机时，测试期间服务端下行 TCP 重传段 / 发送段' },
+  { label: '结论', help: '综合中位延迟、P95、抖动、超时与下行重传判断' }
 ]
 
 function HeaderCell({ label, help }: { label: string; help: string }) {
@@ -243,59 +275,82 @@ export function NetworkTool() {
           本机到服务器
         </Button>
       </div>
-        <div className={cn('h-1.5 overflow-hidden rounded-full bg-muted', !running && 'invisible')}>
-          <div
-            className="h-full rounded-full bg-primary transition-[width] duration-300 ease-out"
-            style={{ width: `${Math.round((running ? ratio : 0) * 100)}%` }}
-          />
+      <div className={cn('h-1.5 overflow-hidden rounded-full bg-muted', !running && 'invisible')}>
+        <div
+          className="h-full rounded-full bg-primary transition-[width] duration-300 ease-out"
+          style={{ width: `${Math.round((running ? ratio : 0) * 100)}%` }}
+        />
+      </div>
+      {shown && (
+        <div className={cn('rounded-lg border px-4 py-3', toneBox[assessment.tone])}>
+          <div className={cn('text-lg font-medium', toneText[assessment.tone])}>{assessment.label}</div>
+          <div className="mt-1 text-sm text-muted-foreground">{assessment.reason}</div>
         </div>
-        {shown && (
-          <div className={cn('rounded-lg border px-4 py-3', toneBox[assessment.tone])}>
-            <div className={cn('text-lg font-medium', toneText[assessment.tone])}>{assessment.label}</div>
-            <div className="mt-1 text-sm text-muted-foreground">{assessment.reason}</div>
-          </div>
-        )}
-        {history.length > 0 && (
-          <div className="overflow-x-auto rounded-lg border">
-            <table className="w-full text-left text-sm">
-              <thead className="border-b text-muted-foreground">
-                <tr>
-                  {columns.map((column) => (
-                    <HeaderCell key={column.label} {...column} />
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {history.map((item) => {
-                  const result = assess(item)
-                  return (
-                    <tr key={item.at} className="border-b last:border-0 hover:bg-muted/30">
-                      <td className="px-2 py-2 whitespace-nowrap tabular-nums">{formatTime(item.at)}</td>
-                      <td className="px-2 py-2 whitespace-nowrap tabular-nums">{formatMs(item.latencyMs)}</td>
-                      <td className="px-2 py-2 whitespace-nowrap tabular-nums">{formatRange(item)}</td>
-                      <td className="px-2 py-2 whitespace-nowrap tabular-nums">{formatMs(item.jitterMs)}</td>
-                      <td className="px-2 py-2 whitespace-nowrap tabular-nums">{formatSampleRetrans(item, true)}</td>
-                      <td className="px-2 py-2 whitespace-nowrap tabular-nums">{formatMs(item.baseLatencyMs)}</td>
-                      <td className="px-2 py-2 whitespace-nowrap tabular-nums">{formatTotalRetrans(item, true)}</td>
-                      <td className={cn('px-2 py-2 whitespace-nowrap font-medium', toneText[result.tone])}>
+      )}
+      {history.length > 0 && (
+        <div className="overflow-x-auto rounded-lg border">
+          <table className="w-full text-left text-sm">
+            <thead className="border-b text-muted-foreground">
+              <tr>
+                {columns.map((column) => (
+                  <HeaderCell key={column.label} {...column} />
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {history.map((item) => {
+                const result = assess(item)
+                const retransTip = retransHelp(item)
+                return (
+                  <tr key={item.at} className="border-b last:border-0 hover:bg-muted/30">
+                    <td className="px-2 py-2 whitespace-nowrap tabular-nums">{formatTime(item.at)}</td>
+                    <td className="px-2 py-2 whitespace-nowrap tabular-nums">{formatMs(item.latencyMs)}</td>
+                    <td className="px-2 py-2 whitespace-nowrap tabular-nums">{formatMs(item.latencyP95Ms)}</td>
+                    <td className="px-2 py-2 whitespace-nowrap tabular-nums">{formatRange(item)}</td>
+                    <td className="px-2 py-2 whitespace-nowrap tabular-nums">{formatMs(item.jitterMs)}</td>
+                    <td
+                      className={cn(
+                        'px-2 py-2 whitespace-nowrap tabular-nums',
+                        item.probesFailed > 0 && 'font-medium text-destructive'
+                      )}
+                    >
+                      {formatTimeouts(item)}
+                    </td>
+                    <td className="px-2 py-2 whitespace-nowrap tabular-nums">
+                      {retransTip ? (
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <span tabIndex={0} className="cursor-help outline-none">
-                              {result.label}
+                              {formatSampleRetrans(item, true)}
                             </span>
                           </TooltipTrigger>
                           <TooltipContent side="top" sideOffset={4} className="w-max max-w-none whitespace-nowrap">
-                            {result.reason}
+                            {retransTip}
                           </TooltipContent>
                         </Tooltip>
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
+                      ) : (
+                        formatSampleRetrans(item, true)
+                      )}
+                    </td>
+                    <td className={cn('px-2 py-2 whitespace-nowrap font-medium', toneText[result.tone])}>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <span tabIndex={0} className="cursor-help outline-none">
+                            {result.label}
+                          </span>
+                        </TooltipTrigger>
+                        <TooltipContent side="top" sideOffset={4} className="w-max max-w-none whitespace-nowrap">
+                          {result.reason}
+                        </TooltipContent>
+                      </Tooltip>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   )
 }
