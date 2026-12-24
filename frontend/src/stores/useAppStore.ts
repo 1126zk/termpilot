@@ -89,6 +89,8 @@ export type RightPanelPane = 'files' | 'images' | 'commands' | 'theme'
 
 interface AppState {
   sessions: SessionConfig[]
+  /** 持久化保存的分组列表（支持空分组与顺序），与会话里的 group 合并展示 */
+  hostGroups: string[]
   localShells: LocalShellInfo[]
   /** 服务器静态身份缓存（主机名/系统/内核/IP），按会话存，带采集时间戳 */
   serverInfoBySession: Record<string, { info: ServerInfo; at: number }>
@@ -202,6 +204,9 @@ interface AppState {
   reorderTabs: (ids: string[]) => void
   /** 主机页拖动排序。先改内存里的顺序，松手再写库 */
   reorderSessions: (ids: string[]) => void
+  /** 主机页跨分组拖动：在内存里同步改分组与顺序，松手后再写库 */
+  moveSessionLocal: (id: string, group: string, orderedIds: string[]) => void
+  setHostGroups: (groups: string[]) => void
   saveSessionOrder: () => Promise<void>
   /** 右键标签「分右栏」：这个标签单独进辅栏。已有会话分栏时不做 */
   splitTab: (tabId: string, dir: SplitDir) => void
@@ -272,6 +277,33 @@ export type EditingState = AppState['editing']
 
 let noticeTimer: ReturnType<typeof setTimeout> | undefined
 const bootAppearance = readCachedAppearance()
+const HOST_GROUPS_KEY = 'termpilot.hosts.groups'
+
+function readCachedHostGroups(): string[] {
+  try {
+    const raw = window.localStorage.getItem(HOST_GROUPS_KEY)
+    const parsed = raw ? JSON.parse(raw) : []
+    if (!Array.isArray(parsed)) return []
+    const out: string[] = []
+    for (const item of parsed) {
+      if (typeof item !== 'string') continue
+      const name = item.trim()
+      if (name === '默认组') continue
+      if (!out.includes(name)) out.push(name)
+    }
+    return out
+  } catch {
+    return []
+  }
+}
+
+function writeCachedHostGroups(groups: string[]): void {
+  try {
+    window.localStorage.setItem(HOST_GROUPS_KEY, JSON.stringify(groups))
+  } catch {
+    /* 忽略受限环境 */
+  }
+}
 
 /**
  * 面板内容硬性互斥：打开/切换终端时关掉主机编辑表单，不动各终端自己的右侧栏开关。
@@ -584,6 +616,7 @@ function transferSpeed(event: SftpTransferEvent): number {
 
 export const useAppStore = create<AppState>((set, get) => ({
   sessions: [],
+  hostGroups: readCachedHostGroups(),
   localShells: [],
   serverInfoBySession: {},
   metricsBySession: {},
@@ -1044,6 +1077,25 @@ export const useAppStore = create<AppState>((set, get) => ({
     )
     if (sessions.every((session, index) => session.id === get().sessions[index]?.id)) return
     set({ sessions })
+  },
+
+  moveSessionLocal: (id, group, orderedIds) => {
+    const rank = new Map(orderedIds.map((item, index) => [item, index]))
+    const sessions = get()
+      .sessions.map((s) => (s.id === id ? { ...s, group } : s))
+      .sort((a, b) => (rank.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b.id) ?? Number.MAX_SAFE_INTEGER))
+    set({ sessions })
+  },
+
+  setHostGroups: (groups) => {
+    const cleaned: string[] = []
+    for (const item of groups) {
+      const name = item.trim()
+      if (name === '默认组') continue
+      if (!cleaned.includes(name)) cleaned.push(name)
+    }
+    writeCachedHostGroups(cleaned)
+    set({ hostGroups: cleaned })
   },
 
   saveSessionOrder: async () => {

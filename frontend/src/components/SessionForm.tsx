@@ -4,9 +4,11 @@ import {
   ArrowRightToLine,
   ArrowUp,
   Check,
+  ChevronDown,
   Copy,
   Eye,
   EyeOff,
+  Folder,
   Globe,
   Bookmark,
   KeyRound,
@@ -17,6 +19,13 @@ import {
   X
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -27,6 +36,7 @@ import type { SshHopInput } from '../../../shared/ssh-options'
 
 const empty = () => ({
   name: '',
+  group: '',
   host: '',
   port: '22',
   username: '',
@@ -99,10 +109,16 @@ export function SessionFormPanel(props: { frozen?: EditingState }) {
   const loadSessions = useAppStore((s) => s.loadSessions)
   const openSessionTab = useAppStore((s) => s.openSessionTab)
   const sessions = useAppStore((s) => s.sessions)
+  const hostGroups = useAppStore((s) => s.hostGroups)
 
   const creating = editing?.action !== 'edit'
   const session = editing?.action === 'edit' ? editing.session : null
   const hostChoices = sessions.filter((item) => item.id !== session?.id)
+  const groupChoices: string[] = hostGroups.filter((g) => g.trim() !== '')
+  for (const item of sessions) {
+    const g = item.group.trim()
+    if (g && !groupChoices.includes(g)) groupChoices.push(g)
+  }
 
   const [form, setForm] = useState(empty())
   const [forwards, setForwards] = useState<ForwardDraft[]>([])
@@ -131,6 +147,7 @@ export function SessionFormPanel(props: { frozen?: EditingState }) {
       const s = editing.session
       setForm({
         name: s.name,
+        group: s.group ?? '',
         host: s.host,
         port: String(s.port),
         username: s.username,
@@ -191,6 +208,13 @@ export function SessionFormPanel(props: { frozen?: EditingState }) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editKey])
+
+  // 右键菜单移组 / 重命名分组后，同步刷新当前打开的表单，避免后续改动把新分组覆盖回去
+  const liveGroup = session ? sessions.find((item) => item.id === session.id)?.group : undefined
+  useEffect(() => {
+    if (liveGroup === undefined || dirty.current) return
+    setForm((f) => (f.group === liveGroup ? f : { ...f, group: liveGroup }))
+  }, [liveGroup])
 
   // 点过显示之后，密码一收起就藏回去。表单在收起动画里还挂着，不能留着明文
   useEffect(() => {
@@ -306,10 +330,11 @@ export function SessionFormPanel(props: { frozen?: EditingState }) {
     if (!nextJumps) return
     const patch: SessionInput = {
       name,
-      group: '',
+      group: form.group.trim(),
       host,
       port,
       username,
+      remark: session?.remark,
       secret: form.useKey || !form.secret ? undefined : form.secret,
       useKey: form.useKey,
       jumps: nextJumps,
@@ -393,6 +418,7 @@ export function SessionFormPanel(props: { frozen?: EditingState }) {
             placeholder="标签"
             onChange={(e) => set('name', e.target.value)}
           />
+          <GroupField value={form.group} choices={groupChoices} onChange={(value) => set('group', value)} />
           <IconInput
             icon={<User />}
             value={form.username}
@@ -699,6 +725,55 @@ function SecretField(props: {
       >
         <KeyRound className="size-4" />
       </button>
+    </div>
+  )
+}
+
+/** 分组输入：可直接打新分组名，也可点右侧箭头选已有分组。 */
+function GroupField(props: { value: string; choices: string[]; onChange: (value: string) => void }) {
+  const showPick = props.choices.length > 0
+  const current = props.value.trim()
+  return (
+    <div className="relative">
+      <span className="pointer-events-none absolute top-1/2 left-2.5 z-10 -translate-y-1/2 text-muted-foreground [&_svg]:size-4">
+        <Folder />
+      </span>
+      <Input
+        className={cn('h-10 pl-8', showPick && 'pr-9')}
+        value={props.value}
+        placeholder="分组"
+        onChange={(e) => props.onChange(e.target.value)}
+      />
+      {showPick && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              title="选择已有分组"
+              className="absolute top-1/2 right-1.5 z-10 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-muted-foreground/10 hover:text-foreground"
+            >
+              <ChevronDown className="size-4" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="max-h-60 min-w-40">
+            {props.choices.map((name) => (
+              <DropdownMenuItem key={name} onClick={() => props.onChange(name)}>
+                <Check className={cn('size-3.5', current !== name && 'opacity-0')} />
+                <span className="truncate">{name}</span>
+              </DropdownMenuItem>
+            ))}
+            {current && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={() => props.onChange('')}>
+                  <X className="size-3.5" />
+                  移至默认组
+                </DropdownMenuItem>
+              </>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
     </div>
   )
 }
