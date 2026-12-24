@@ -206,29 +206,25 @@ export default function App() {
     return [{ area, termId, files, file, inner }]
   })
   const bars = panes.filter((pane) => pane.files.length > 0 || pane.inner).map((pane) => pane.area)
-  // 每个标签放进哪一栏：运维面板只在主栏出现。看文件或会话内分栏时，运维面板留在独立左栏 o，
-  // 不被关掉也不挡住右侧内容；普通终端模式下运维面板自己包着主终端占满 a 栏。
+  // 运维面板只在主栏出现，且始终独立占左栏 o，不与右侧的文件/终端标签条和内容区混在一起。
   const opsAreas: Record<string, PaneArea> = {}
   const termAreas: Record<string, PaneArea> = {}
   for (const pane of panes) {
-    const hasOps = pane.area === 'a' && opsPanelTermIds.includes(pane.termId)
-    if (pane.file || pane.inner) {
-      if (hasOps) opsAreas[pane.termId] = 'o'
-      continue
+    if (pane.area === 'a' && opsPanelTermIds.includes(pane.termId)) {
+      opsAreas[pane.termId] = 'o'
     }
-    if (hasOps) {
-      opsAreas[pane.termId] = pane.area
-    } else termAreas[pane.termId] = pane.area
+    if (!pane.file && !pane.inner) {
+      termAreas[pane.termId] = pane.area
+    }
   }
-  const splitOpsWidth = split?.dir === 'right' && split.primaryTab && opsAreas[split.primaryTab] === 'a' ? opsPanelWidth : 0
-  const innerOpsWidth = Object.values(opsAreas).includes('o') ? opsPanelWidth : 0
+  const opsWidth = Object.values(opsAreas).includes('o') ? opsPanelWidth : 0
 
   return (
     <TooltipProvider>
       <div className="flex h-svh min-h-0 flex-col">
         <TabBar />
         <div className="flex min-h-0 flex-1">
-          <div ref={gridRef} className="grid min-h-0 min-w-0 flex-1 overflow-hidden" style={paneGrid(split, bars, splitOpsWidth, innerOpsWidth)}>
+          <div ref={gridRef} className="grid min-h-0 min-w-0 flex-1 overflow-hidden" style={paneGrid(split, bars, opsWidth)}>
             {panes.map((pane) =>
               pane.files.length > 0 || pane.inner ? (
                 <div
@@ -246,7 +242,7 @@ export default function App() {
               areas={termAreas}
               parked={panes.flatMap((pane) => (pane.inner ? [pane.termId] : []))}
             />
-            {split && onTerminalPage && <SplitDivider dir={split.dir} gridRef={gridRef} offset={splitOpsWidth || innerOpsWidth} />}
+            {split && onTerminalPage && <SplitDivider dir={split.dir} gridRef={gridRef} offset={opsWidth} />}
             {holdTools && (
               <div className={toolsOpen ? paneCell : 'hidden'} style={toolsOpen ? { gridArea: '1 / 1 / -1 / -1' } : undefined}>
                 <ToolsPage visible={toolsOpen} />
@@ -307,47 +303,54 @@ const paneCell = 'flex min-h-0 min-w-0 flex-col'
 
 /**
  * 内容区网格。两栏 a / b 中间夹分隔线 d；文件标签栏 abar / bbar 在对应那一栏上方。
- * 标签内分栏的运维信息 o 独立跨两行；没有文件标签栏的终端那一栏占满两行，不留空条。
+ * 运维面板 o 独立占最左列并跨整高；没有文件标签栏时不留空行。
  */
-function splitTracks(ratio: number, offset: number): { a: string; b: string } {
-  if (offset <= 0) return { a: `minmax(0, ${ratio}fr)`, b: `minmax(0, ${1 - ratio}fr)` }
-  return {
-    a: `minmax(0, calc(${ratio * 100}% + ${offset - ratio * (offset + 4)}px))`,
-    b: `minmax(0, calc(${(1 - ratio) * 100}% - ${(1 - ratio) * (offset + 4)}px))`
-  }
+function splitTracks(ratio: number): { a: string; b: string } {
+  return { a: `minmax(0, ${ratio}fr)`, b: `minmax(0, ${1 - ratio}fr)` }
 }
 
-function paneGrid(split: SplitState | null, bars: PaneArea[], opsWidth = 0, innerOpsWidth = 0): CSSProperties {
+function paneGrid(split: SplitState | null, bars: PaneArea[], opsWidth = 0): CSSProperties {
+  const hasBarA = bars.includes('a')
+  const hasBarB = bars.includes('b')
   if (!split) {
+    const prefix = opsWidth > 0 ? 'o ' : ''
     return {
-      gridTemplateAreas: innerOpsWidth > 0 ? '"o abar" "o a"' : '"abar" "a"',
-      gridTemplateRows: 'auto minmax(0, 1fr)',
-      gridTemplateColumns: innerOpsWidth > 0 ? `${innerOpsWidth}px minmax(0, 1fr)` : 'minmax(0, 1fr)'
+      gridTemplateAreas: hasBarA ? `"${prefix}abar" "${prefix}a"` : `"${prefix}a"`,
+      gridTemplateRows: hasBarA ? 'auto minmax(0, 1fr)' : 'minmax(0, 1fr)',
+      gridTemplateColumns: opsWidth > 0 ? `${opsWidth}px minmax(0, 1fr)` : 'minmax(0, 1fr)'
     }
   }
-  const { a, b } = splitTracks(split.ratio, opsWidth)
+  const { a, b } = splitTracks(split.ratio)
   if (split.dir === 'down') {
-    return innerOpsWidth > 0
-      ? {
-          gridTemplateAreas: '"o abar" "o a" "o d" "o bbar" "o b"',
-          gridTemplateRows: `auto ${a} 4px auto ${b}`,
-          gridTemplateColumns: `${innerOpsWidth}px minmax(0, 1fr)`
-        }
-      : {
-          gridTemplateAreas: '"abar" "a" "d" "bbar" "b"',
-          gridTemplateRows: `auto ${a} 4px auto ${b}`,
-          gridTemplateColumns: 'minmax(0, 1fr)'
-        }
-  }
-  const top = `${bars.includes('a') ? 'abar' : 'a'} d ${bars.includes('b') ? 'bbar' : 'b'}`
-  if (innerOpsWidth > 0) {
+    const prefix = opsWidth > 0 ? 'o ' : ''
+    const areas: string[] = []
+    const rows: string[] = []
+    if (hasBarA) {
+      areas.push(`"${prefix}abar"`)
+      rows.push('auto')
+    }
+    areas.push(`"${prefix}a"`, `"${prefix}d"`)
+    rows.push(a, '4px')
+    if (hasBarB) {
+      areas.push(`"${prefix}bbar"`)
+      rows.push('auto')
+    }
+    areas.push(`"${prefix}b"`)
+    rows.push(b)
     return {
-      gridTemplateAreas: `"o ${top}" "o a d b"`,
-      gridTemplateRows: 'auto minmax(0, 1fr)',
-      gridTemplateColumns: `${innerOpsWidth}px ${a} 4px ${b}`
+      gridTemplateAreas: areas.join(' '),
+      gridTemplateRows: rows.join(' '),
+      gridTemplateColumns: opsWidth > 0 ? `${opsWidth}px minmax(0, 1fr)` : 'minmax(0, 1fr)'
     }
   }
-  return { gridTemplateAreas: `"${top}" "a d b"`, gridTemplateRows: 'auto minmax(0, 1fr)', gridTemplateColumns: `${a} 4px ${b}` }
+  const prefix = opsWidth > 0 ? 'o ' : ''
+  const anyBar = hasBarA || hasBarB
+  const top = `${hasBarA ? 'abar' : 'a'} d ${hasBarB ? 'bbar' : 'b'}`
+  return {
+    gridTemplateAreas: anyBar ? `"${prefix}${top}" "${prefix}a d b"` : `"${prefix}a d b"`,
+    gridTemplateRows: anyBar ? 'auto minmax(0, 1fr)' : 'minmax(0, 1fr)',
+    gridTemplateColumns: opsWidth > 0 ? `${opsWidth}px ${a} 4px ${b}` : `${a} 4px ${b}`
+  }
 }
 
 /** 两栏中间的分隔线，按住拖动调整主栏占比。 */
@@ -405,7 +408,7 @@ function OpsPanels(props: { areas: Record<string, PaneArea> }) {
             style={area ? { gridArea: area } : undefined}
             onPointerDownCapture={() => focusPane(tab.id)}
           >
-            <OpsPanel termId={tab.id} active={!!area} showTerminal={area !== 'o'} />
+            <OpsPanel termId={tab.id} active={!!area} />
           </div>
         )
       })}
@@ -426,7 +429,7 @@ function SessionSplitPane(props: { parentId: string; pane: SessionSplit }) {
   const leftTerm = termIdFromView(props.pane.primaryView)
   const rightTerm = termIdFromView(props.pane.secondaryView)
   const split = dragging || (!!(leftFile || leftTerm) && !!(rightFile || rightTerm))
-  const { a: primary, b: secondary } = splitTracks(props.pane.ratio, 0)
+  const { a: primary, b: secondary } = splitTracks(props.pane.ratio)
   const style: CSSProperties =
     props.pane.dir === 'down'
       ? { gridTemplateAreas: '"p" "d" "s"', gridTemplateRows: `${primary} 4px ${secondary}`, gridTemplateColumns: 'minmax(0, 1fr)' }
