@@ -990,6 +990,7 @@ export function NotesTool() {
 
   const create = () => {
     const note = blankNote(nextAutoTitle(notes))
+    setTailSlot(false)
     setFocusId(note.id)
     setNotes((current) => [...current, note])
     setSelectedId(note.id)
@@ -1047,6 +1048,7 @@ export function NotesTool() {
   const listRef = useRef<HTMLDivElement>(null)
   const [barWidth, setBarWidth] = useState(0)
   const [firstIndex, setFirstIndex] = useState(0)
+  const [tailSlot, setTailSlot] = useState(false)
   const [dragId, setDragId] = useState<string | null>(null)
   const [dragOffset, setDragOffset] = useState(0)
   const suppressClick = useRef(false)
@@ -1075,6 +1077,8 @@ export function NotesTool() {
   const totalWidth = tabMetrics.reduce((sum, item) => sum + item.width, 0)
   const overflowing = barWidth > 0 && totalWidth > barWidth
   const avail = Math.max(TAB_MIN, barWidth - 80)
+  const showTailSlot = overflowing && tailSlot && avail >= TAB_MIN * 2
+  const tabAvail = showTailSlot ? avail - TAB_MIN : avail
 
   const spanWidth = (from: number, toExclusive: number) => {
     let sum = 0
@@ -1082,10 +1086,10 @@ export function NotesTool() {
     return sum
   }
 
-  const fitEnd = (from: number) => {
+  const fitEnd = (from: number, limit = tabAvail) => {
     let end = from + 1
     let sum = tabMetrics[from]?.width ?? TAB_MIN
-    while (end < notes.length && sum + tabMetrics[end].width <= avail) {
+    while (end < notes.length && sum + tabMetrics[end].width <= limit) {
       sum += tabMetrics[end].width
       end += 1
     }
@@ -1096,8 +1100,17 @@ export function NotesTool() {
   let endIndex = notes.length
   if (overflowing && notes.length > 0) {
     startIndex = Math.max(0, Math.min(firstIndex, notes.length - 1))
-    while (startIndex > 0 && spanWidth(startIndex - 1, notes.length) <= avail) {
-      startIndex -= 1
+    if (showTailSlot) {
+      while (startIndex < notes.length - 1 && spanWidth(startIndex, notes.length) > tabAvail) {
+        startIndex += 1
+      }
+      while (startIndex > 0 && spanWidth(startIndex - 1, notes.length) <= tabAvail) {
+        startIndex -= 1
+      }
+    } else {
+      while (startIndex > 0 && spanWidth(startIndex - 1, notes.length) <= tabAvail) {
+        startIndex -= 1
+      }
     }
     endIndex = fitEnd(startIndex)
   }
@@ -1107,8 +1120,8 @@ export function NotesTool() {
   visibleIdsRef.current = visibleNotes.map((note) => note.id)
   const startIndexRef = useRef(0)
   startIndexRef.current = startIndex
-  const canLeft = overflowing && startIndex > 0
-  const canRight = overflowing && endIndex < notes.length
+  const canLeft = overflowing && (startIndex > 0 || showTailSlot)
+  const canRight = overflowing && (endIndex < notes.length || (!tailSlot && avail >= TAB_MIN * 2))
 
   const noteTab = (id: string) => listRef.current?.querySelector<HTMLElement>(`[data-note-id="${CSS.escape(id)}"]`)
 
@@ -1116,14 +1129,15 @@ export function NotesTool() {
     const list = listRef.current
     const el = noteTab(id)
     if (!list || !el) return
-    const offset = pointerX.current - dragStart.current.pos - (el.offsetLeft - dragStart.current.layout)
+    const rawLeft = pointerX.current - list.getBoundingClientRect().left - dragStart.current.grab
     const items = list.querySelectorAll<HTMLElement>('[data-note-id]')
     const first = items[0]
     const last = items[items.length - 1]
-    if (!first || !last) return setDragOffset(offset)
-    const min = first.offsetLeft - el.offsetLeft
-    const max = last.offsetLeft + last.offsetWidth - el.offsetWidth - el.offsetLeft
-    setDragOffset(Math.min(max, Math.max(min, offset)))
+    if (!first || !last) return setDragOffset(rawLeft - el.offsetLeft)
+    const minLeft = first.offsetLeft
+    const maxLeft = last.offsetLeft + last.offsetWidth - el.offsetWidth
+    const clampedLeft = Math.min(maxLeft, Math.max(minLeft, rawLeft))
+    setDragOffset(clampedLeft - el.offsetLeft)
   }
 
   const dropOrder = (clientX: number, id: string) => {
@@ -1163,7 +1177,7 @@ export function NotesTool() {
 
   const startDrag = (event: ReactPointerEvent, id: string) => {
     if (event.button !== 0) return
-    if (event.target instanceof HTMLElement && event.target.closest('input, button[aria-label="删除"]')) return
+    if (event.target instanceof HTMLElement && event.target.closest('input')) return
     setSelectedId(id)
     startPointerDrag({
       event,
@@ -1172,6 +1186,7 @@ export function NotesTool() {
         const list = listRef.current
         const el = noteTab(id)
         const pointer = list ? event.clientX - list.getBoundingClientRect().left : 0
+        pointerX.current = event.clientX
         dragStart.current = {
           pos: event.clientX,
           layout: el?.offsetLeft ?? 0,
@@ -1183,10 +1198,13 @@ export function NotesTool() {
       },
       onMove: (x) => {
         pointerX.current = x
-        const next = dropOrder(x, id)
-        if (next && listRef.current) {
-          capturePositions(listRef.current, 'data-note-id', 'x', prevLeft.current)
-          reorder(next)
+        const list = listRef.current
+        if (list) {
+          const next = dropOrder(x, id)
+          if (next) {
+            capturePositions(list, 'data-note-id', 'x', prevLeft.current)
+            reorder(next)
+          }
         }
         followPointer(id)
       },
@@ -1199,36 +1217,44 @@ export function NotesTool() {
     })
   }
 
-  useFlipSlide(dragId !== null, listRef, 'data-note-id', 'x', dragId, prevLeft, [notes, dragId])
+  useFlipSlide(dragId !== null, listRef, 'data-note-id', 'x', dragId, prevLeft, [notes, dragId, startIndex])
   useLayoutEffect(() => {
     if (dragId) followPointer(dragId)
     // 跟手位移要等这次重排画完再算，算早了用的是旧布局位
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [notes, dragId])
+  }, [notes, dragId, startIndex])
 
   const stepStrip = (dir: -1 | 1) => {
     if (!overflowing) return
     if (dir < 0) {
-      setFirstIndex(Math.max(0, startIndex - 1))
+      if (tailSlot) {
+        setTailSlot(false)
+      } else {
+        setFirstIndex(Math.max(0, startIndex - 1))
+      }
     } else if (endIndex < notes.length) {
       setFirstIndex(Math.min(notes.length - 1, startIndex + 1))
+    } else if (!tailSlot && avail >= TAB_MIN * 2) {
+      setTailSlot(true)
     }
   }
 
   useEffect(() => {
     if (!overflowing) {
       if (firstIndex !== 0) setFirstIndex(0)
+      if (tailSlot) setTailSlot(false)
       return
     }
     const idx = selected ? notes.findIndex((note) => note.id === selected.id) : -1
     if (idx < 0) return
     if (idx < startIndex) {
+      if (tailSlot) setTailSlot(false)
       setFirstIndex(idx)
     } else if (idx >= endIndex) {
       let next = startIndex
       while (next < idx && fitEnd(next) <= idx) next += 1
       if (next !== firstIndex) setFirstIndex(next)
-    } else if (startIndex !== firstIndex) {
+    } else if (!tailSlot && startIndex !== firstIndex) {
       setFirstIndex(startIndex)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1240,11 +1266,13 @@ export function NotesTool() {
     return true
   }
 
+  const activeVisIndex = visibleNotes.findIndex((note) => note.id === selected?.id)
+
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col overflow-hidden rounded-lg border border-border bg-muted">
       <div
         ref={barRef}
-        className="flex h-9 shrink-0 items-stretch bg-background/60 select-none"
+        className="flex h-9 shrink-0 items-stretch bg-muted select-none"
         onDoubleClick={(event) => {
           const target = event.target
           if (!(target instanceof HTMLElement) || target.closest('[data-note-tab], button')) return
@@ -1256,7 +1284,10 @@ export function NotesTool() {
             type="button"
             title="向左"
             disabled={!canLeft}
-            className="flex w-10 shrink-0 cursor-pointer items-center justify-center border-r border-b border-border text-muted-foreground transition-colors hover:bg-accent/40 hover:text-foreground disabled:cursor-default disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
+            className={cn(
+              'flex w-10 shrink-0 cursor-pointer items-center justify-center border-r border-b border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent/40 hover:text-foreground disabled:cursor-default disabled:opacity-35 disabled:hover:bg-background/60 disabled:hover:text-muted-foreground',
+              activeVisIndex === 0 && 'rounded-br-md'
+            )}
             onClick={() => stepStrip(-1)}
           >
             <TabArrow dir="left" />
@@ -1279,20 +1310,23 @@ export function NotesTool() {
           {visibleNotes.map((note, idx) => {
             const realIndex = startIndex + idx
             const metric = tabMetrics[realIndex] ?? { width: TAB_MIN, truncated: false }
-            const on = note.id === selected?.id
+            const on = idx === activeVisIndex
+            const beforeActive = activeVisIndex >= 0 && idx === activeVisIndex - 1
+            const afterActive = activeVisIndex >= 0 && idx === activeVisIndex + 1
             const dragging = dragId === note.id
-            const hideRightBorder = overflowing && idx === visibleNotes.length - 1
+            const hideRightBorder = on || (overflowing && !showTailSlot && idx === visibleNotes.length - 1)
             const titleText = label(note)
             const titleButton = (
               <button
                 type="button"
-                className="h-full min-w-0 flex-1 cursor-pointer truncate pl-3 pr-1 text-left text-sm"
+                className="h-full min-w-0 flex-1 cursor-pointer truncate px-3 text-center text-sm"
                 onClick={() => {
                   if (eatClick()) return
                   setSelectedId(note.id)
                   if (!overflowing) return
-                  if (idx === 0 && startIndex > 0 && fitEnd(startIndex - 1) > realIndex) {
-                    setFirstIndex(startIndex - 1)
+                  if (idx === 0 && startIndex > 0) {
+                    if (tailSlot) setTailSlot(false)
+                    else if (fitEnd(startIndex - 1) > realIndex) setFirstIndex(startIndex - 1)
                   } else if (idx === visibleNotes.length - 1 && endIndex < notes.length) {
                     let next = startIndex + 1
                     while (next < realIndex && fitEnd(next) <= realIndex + 1) next += 1
@@ -1314,12 +1348,14 @@ export function NotesTool() {
                 data-note-tab
                 data-note-id={note.id}
                 className={cn(
-                  'relative flex h-full min-w-0 cursor-pointer items-center gap-1 pr-1.5 text-sm transition-colors',
+                  'relative flex h-full min-w-0 cursor-pointer items-center text-sm transition-colors',
                   !overflowing && 'min-w-24 max-w-[200px] shrink-0',
                   !hideRightBorder && 'border-r border-border',
+                  afterActive && 'border-l border-border rounded-bl-md',
+                  beforeActive && 'rounded-br-md',
                   on
                     ? 'bg-muted text-foreground before:absolute before:inset-x-0 before:top-0 before:h-0.5 before:bg-primary'
-                    : 'border-b border-border text-muted-foreground hover:bg-accent/40 hover:text-foreground',
+                    : 'border-b border-border bg-background/60 text-muted-foreground hover:bg-accent/40 hover:text-foreground',
                   dragging && 'z-20 shadow-md ring-1 ring-foreground/25'
                 )}
                 style={{
@@ -1339,7 +1375,7 @@ export function NotesTool() {
                     value={draft}
                     placeholder="无标题"
                     aria-label="重命名"
-                    className="ml-1 h-7 min-w-0 flex-1 px-1.5 text-sm text-foreground"
+                    className="mx-1 h-7 min-w-0 flex-1 px-1.5 text-sm text-foreground"
                     onChange={(event) => setDraft(oneLine(event.target.value))}
                     onFocus={(event) => {
                       const end = event.currentTarget.value.length
@@ -1369,28 +1405,36 @@ export function NotesTool() {
                 ) : (
                   titleButton
                 )}
-                <button
-                  type="button"
-                  aria-label="删除"
-                  className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-sm opacity-60 hover:bg-foreground/10 hover:opacity-100"
-                  onClick={() => {
-                    if (eatClick()) return
-                    remove(note.id)
-                  }}
-                >
-                  <X className="size-3.5" />
-                </button>
               </div>
             )
           })}
+          {showTailSlot && (
+            <div
+              className={cn(
+                'h-full border-b border-border bg-background/60',
+                activeVisIndex === visibleNotes.length - 1 && 'border-l rounded-bl-md'
+              )}
+              style={{ flex: `1 1 ${TAB_MIN}px` }}
+            />
+          )}
         </div>
-        {!overflowing && <div className="min-w-4 flex-1 border-b border-border" />}
+        {!overflowing && (
+          <div
+            className={cn(
+              'min-w-4 flex-1 border-b border-border bg-background/60',
+              activeVisIndex === visibleNotes.length - 1 && 'border-l rounded-bl-md'
+            )}
+          />
+        )}
         {overflowing && (
           <button
             type="button"
             title="向右"
             disabled={!canRight}
-            className="flex w-10 shrink-0 cursor-pointer items-center justify-center border-l border-b border-border text-muted-foreground transition-colors hover:bg-accent/40 hover:text-foreground disabled:cursor-default disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
+            className={cn(
+              'flex w-10 shrink-0 cursor-pointer items-center justify-center border-l border-b border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent/40 hover:text-foreground disabled:cursor-default disabled:opacity-35 disabled:hover:bg-background/60 disabled:hover:text-muted-foreground',
+              !showTailSlot && activeVisIndex === visibleNotes.length - 1 && 'rounded-bl-md'
+            )}
             onClick={() => stepStrip(1)}
           >
             <TabArrow dir="right" />
