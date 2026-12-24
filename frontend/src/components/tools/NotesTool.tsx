@@ -5,7 +5,6 @@ import { X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { Input } from '@/components/ui/input'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { useAppStore } from '@/stores/useAppStore'
@@ -1068,12 +1067,8 @@ export function NotesTool() {
     return () => observer.disconnect()
   }, [])
 
-  // 按每个标签实际标题宽度估算所需宽度（96~200px）：长标题会多占宽、减少同屏标签数，余量均分给可见标签；超过上限则省略并 hover 显示全称
-  const tabMetrics = notes.map((note) => {
-    const text = renamingId === note.id ? oneLine(draft).trim() || '无标题' : label(note)
-    const m = measureTab(text)
-    return renamingId === note.id ? { width: Math.max(m.width, 136), truncated: m.truncated } : m
-  })
+  // 按每个标签实际标题宽度估算所需宽度（96~200px）：重命名输入期间不临时撑宽，避免触发左右箭头跳动
+  const tabMetrics = notes.map((note) => measureTab(label(note)))
   const totalWidth = tabMetrics.reduce((sum, item) => sum + item.width, 0)
   const overflowing = barWidth > 0 && totalWidth > barWidth
   const avail = Math.max(TAB_MIN, barWidth - 80)
@@ -1284,10 +1279,7 @@ export function NotesTool() {
             type="button"
             title="向左"
             disabled={!canLeft}
-            className={cn(
-              'flex w-10 shrink-0 cursor-pointer items-center justify-center border-r border-b border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent/40 hover:text-foreground disabled:cursor-default disabled:opacity-35 disabled:hover:bg-background/60 disabled:hover:text-muted-foreground',
-              activeVisIndex === 0 && 'rounded-br-md'
-            )}
+            className="flex w-10 shrink-0 cursor-pointer items-center justify-center border-r border-b border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent/40 hover:text-foreground disabled:cursor-default disabled:opacity-35 disabled:hover:bg-background/60 disabled:hover:text-muted-foreground"
             onClick={() => stepStrip(-1)}
           >
             <TabArrow dir="left" />
@@ -1311,7 +1303,6 @@ export function NotesTool() {
             const realIndex = startIndex + idx
             const metric = tabMetrics[realIndex] ?? { width: TAB_MIN, truncated: false }
             const on = idx === activeVisIndex
-            const beforeActive = activeVisIndex >= 0 && idx === activeVisIndex - 1
             const afterActive = activeVisIndex >= 0 && idx === activeVisIndex + 1
             const dragging = dragId === note.id
             const hideRightBorder = on || (overflowing && !showTailSlot && idx === visibleNotes.length - 1)
@@ -1351,15 +1342,18 @@ export function NotesTool() {
                   'relative flex h-full min-w-0 cursor-pointer items-center text-sm transition-colors',
                   !overflowing && 'min-w-24 max-w-[200px] shrink-0',
                   !hideRightBorder && 'border-r border-border',
-                  afterActive && 'border-l border-border rounded-bl-md',
-                  beforeActive && 'rounded-br-md',
+                  afterActive && 'border-l border-border',
                   on
                     ? 'bg-muted text-foreground before:absolute before:inset-x-0 before:top-0 before:h-0.5 before:bg-primary'
                     : 'border-b border-border bg-background/60 text-muted-foreground hover:bg-accent/40 hover:text-foreground',
                   dragging && 'z-20 shadow-md ring-1 ring-foreground/25'
                 )}
                 style={{
-                  ...(overflowing ? { flex: `1 1 ${metric.width}px` } : {}),
+                  ...(overflowing
+                    ? { flex: `1 1 ${metric.width}px` }
+                    : renamingId === note.id
+                      ? { width: metric.width }
+                      : {}),
                   ...(dragging ? { transform: `translateX(${dragOffset}px)` } : {})
                 }}
                 onPointerDown={(event) => startDrag(event, note.id)}
@@ -1370,12 +1364,13 @@ export function NotesTool() {
                 }}
               >
                 {renamingId === note.id ? (
-                  <Input
+                  <input
                     autoFocus
+                    size={1}
                     value={draft}
                     placeholder="无标题"
                     aria-label="重命名"
-                    className="mx-1 h-7 min-w-0 flex-1 px-1.5 text-sm text-foreground"
+                    className="h-full min-w-0 flex-1 rounded-none border border-t-0 border-ring bg-muted px-2.5 text-sm text-foreground outline-none"
                     onChange={(event) => setDraft(oneLine(event.target.value))}
                     onFocus={(event) => {
                       const end = event.currentTarget.value.length
@@ -1412,7 +1407,7 @@ export function NotesTool() {
             <div
               className={cn(
                 'h-full border-b border-border bg-background/60',
-                activeVisIndex === visibleNotes.length - 1 && 'border-l rounded-bl-md'
+                activeVisIndex === visibleNotes.length - 1 && 'border-l'
               )}
               style={{ flex: `1 1 ${TAB_MIN}px` }}
             />
@@ -1422,7 +1417,7 @@ export function NotesTool() {
           <div
             className={cn(
               'min-w-4 flex-1 border-b border-border bg-background/60',
-              activeVisIndex === visibleNotes.length - 1 && 'border-l rounded-bl-md'
+              activeVisIndex === visibleNotes.length - 1 && 'border-l'
             )}
           />
         )}
@@ -1431,10 +1426,7 @@ export function NotesTool() {
             type="button"
             title="向右"
             disabled={!canRight}
-            className={cn(
-              'flex w-10 shrink-0 cursor-pointer items-center justify-center border-l border-b border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent/40 hover:text-foreground disabled:cursor-default disabled:opacity-35 disabled:hover:bg-background/60 disabled:hover:text-muted-foreground',
-              !showTailSlot && activeVisIndex === visibleNotes.length - 1 && 'rounded-bl-md'
-            )}
+            className="flex w-10 shrink-0 cursor-pointer items-center justify-center border-l border-b border-border bg-background/60 text-muted-foreground transition-colors hover:bg-accent/40 hover:text-foreground disabled:cursor-default disabled:opacity-35 disabled:hover:bg-background/60 disabled:hover:text-muted-foreground"
             onClick={() => stepStrip(1)}
           >
             <TabArrow dir="right" />
