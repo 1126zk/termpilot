@@ -491,7 +491,9 @@ function TextEditor(props: { tab: EditorTab }) {
     <div className="flex min-h-0 flex-1 flex-col bg-background">
       {error && <p className="px-3 py-2 text-xs text-destructive">{error}</p>}
       <div className="min-h-0 flex-1">
-        {!loading && !error && showPreview && <MarkdownPreview text={text} />}
+        {!loading && !error && showPreview && (
+          <MarkdownPreview text={text} filePath={tab.path} sessionId={tab.sessionId} />
+        )}
         {!loading && !error && !showPreview && (
           <Editor
             height="100%"
@@ -599,10 +601,69 @@ mermaid.initialize({
 })
 let mermaidSeq = 0
 
-function MarkdownPreview(props: { text: string }) {
+function isExternalSrc(src: string): boolean {
+  return /^(https?:|data:|blob:)/i.test(src)
+}
+
+/** 把 Markdown 里的图片路径按当前 .md 文件所在目录解析成完整路径，兼容 POSIX（SSH）与 Windows 本机。 */
+function resolveMarkdownImagePath(baseFilePath: string, rawSrc: string): string | null {
+  let clean = rawSrc.split(/[?#]/)[0].trim()
+  if (!clean) return null
+  try {
+    clean = decodeURIComponent(clean)
+  } catch {
+    /* 含非法百分号编码时保留原样 */
+  }
+  const winBase = /^[a-zA-Z]:[\\/]/.test(baseFilePath)
+  if (/^file:\/\//i.test(clean)) {
+    const stripped = clean.replace(/^file:\/\//i, '')
+    clean = /^\/[a-zA-Z]:[\\/]/.test(stripped) ? stripped.slice(1) : stripped
+  }
+  if (/^[a-zA-Z]:[\\/]/.test(clean)) return clean.replace(/\//g, '\\')
+  if (clean.startsWith('~/')) return clean
+  if (clean.startsWith('/') && !winBase) {
+    const parts: string[] = []
+    for (const seg of clean.split('/')) {
+      if (!seg || seg === '.') continue
+      if (seg === '..') parts.pop()
+      else parts.push(seg)
+    }
+    return `/${parts.join('/')}`
+  }
+  const baseNorm = baseFilePath.replace(/\\/g, '/')
+  const dir = baseNorm.includes('/') ? baseNorm.slice(0, baseNorm.lastIndexOf('/')) : ''
+  const driveMatch = winBase ? /^([a-zA-Z]:)(?:\/(.*))?$/.exec(dir) : null
+  const drive = driveMatch?.[1] ?? ''
+  const baseParts = (driveMatch ? (driveMatch[2] ?? '') : dir).split('/').filter(Boolean)
+  for (const seg of clean.replace(/\\/g, '/').split('/')) {
+    if (!seg || seg === '.') continue
+    if (seg === '..') baseParts.pop()
+    else baseParts.push(seg)
+  }
+  if (drive) return `${drive}\\${baseParts.join('\\')}`
+  return baseNorm.startsWith('/') ? `/${baseParts.join('/')}` : baseParts.join('/')
+}
+
+/** 拦截相对/本地图片 src，先挪到 data-md-src，避免 WebView2 先发 404 请求或闪裂图图标。 */
+function prepareMarkdownHtml(sanitized: string): string {
+  const tpl = document.createElement('template')
+  tpl.innerHTML = sanitized
+  for (const img of tpl.content.querySelectorAll<HTMLImageElement>('img')) {
+    const raw = img.getAttribute('src')?.trim() ?? ''
+    if (!raw || isExternalSrc(raw)) continue
+    img.setAttribute('data-md-src', raw)
+    img.removeAttribute('src')
+  }
+  return tpl.innerHTML
+}
+
+function MarkdownPreview(props: { text: string; filePath: string; sessionId: string | null }) {
   const html = useMemo(
     // gfm + breaks 对齐 Typora：单个换行就换行，不用行尾两个空格
-    () => DOMPurify.sanitize(marked.parse(loosenLists(props.text), { async: false, gfm: true, breaks: true })),
+    () =>
+      prepareMarkdownHtml(
+        DOMPurify.sanitize(marked.parse(loosenLists(props.text), { async: false, gfm: true, breaks: true }))
+      ),
     [props.text]
   )
   // 链接默认会把整个应用窗口导航走，外链交给系统浏览器，其他链接不响应
@@ -626,6 +687,35 @@ function MarkdownPreview(props: { text: string }) {
     if (!root) return
     let cancelled = false
     mountCodeCopyButtons(root)
+
+    // 按当前 .md 所在目录读取相对/绝对路径图片（SSH 走 sftp.readImage，本机走 localfs.readImage）
+    const pendingImages = new Map<string, Promise<string>>()
+    for (const img of root.querySelectorAll<HTMLImageElement>('img[data-md-src]')) {
+      const raw = img.getAttribute('data-md-src') ?? ''
+      const resolved = resolveMarkdownImagePath(props.filePath, raw)
+      if (!resolved) {
+        img.setAttribute('src', raw)
+        continue
+      }
+      let job = pendingImages.get(resolved)
+      if (!job) {
+        const read = props.sessionId
+          ? window.api.sftp.readImage(props.sessionId, resolved)
+          : window.api.localfs.readImage(resolved)
+        job = read.then((base64) => `data:${imageMime(resolved)};base64,${base64}`)
+        pendingImages.set(resolved, job)
+      }
+      void job
+        .then((url) => {
+          if (cancelled || !img.isConnected) return
+          img.src = url
+        })
+        .catch(() => {
+          if (cancelled || !img.isConnected) return
+          img.setAttribute('src', raw)
+        })
+    }
+
     const blocks = Array.from(root.querySelectorAll<HTMLElement>('pre > code.language-mermaid'))
     for (const block of blocks) {
       const pre = block.parentElement
@@ -658,7 +748,7 @@ function MarkdownPreview(props: { text: string }) {
     return () => {
       cancelled = true
     }
-  }, [html])
+  }, [html, props.filePath, props.sessionId])
   return (
     <ScrollArea ref={rootRef} className="h-full">
       <div
