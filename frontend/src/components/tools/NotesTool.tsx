@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { useAppStore } from '@/stores/useAppStore'
 import { capturePositions, dropIndex, moveTo, startPointerDrag, useFlipSlide } from '../flip'
@@ -930,6 +931,45 @@ function NoteEditor(props: { note: Note; autoFocus: boolean; onChange: (html: st
   )
 }
 
+const TAB_MIN = 96
+const TAB_MAX = 200
+const TAB_CHROME = 52
+
+let measureCtx: CanvasRenderingContext2D | null = null
+
+function measureTab(title: string): { width: number; truncated: boolean } {
+  if (!measureCtx && typeof document !== 'undefined') {
+    measureCtx = document.createElement('canvas').getContext('2d')
+  }
+  let textW = title.length * 14
+  if (measureCtx) {
+    measureCtx.font = "500 14px 'UI Latin', 'UI CJK', 'Microsoft YaHei', system-ui, sans-serif"
+    textW = measureCtx.measureText(title).width
+  }
+  const raw = Math.ceil(textW + TAB_CHROME)
+  return {
+    width: Math.min(TAB_MAX, Math.max(TAB_MIN, raw)),
+    truncated: raw > TAB_MAX
+  }
+}
+
+function TabArrow(props: { dir: 'left' | 'right' }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      className="size-5"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2.2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      {props.dir === 'left' ? <path d="M15 6l-6 6 6 6" /> : <path d="M9 6l6 6-6 6" />}
+    </svg>
+  )
+}
+
 /** 笔记：单击切换，双击改名，正文可换行，截图 Ctrl+V 贴进来，图片双击预览。只存在本机。 */
 export function NotesTool() {
   const [notes, setNotes] = useState<Note[]>(() => {
@@ -1003,45 +1043,110 @@ export function NotesTool() {
     setRenamingId(null)
   }
 
+  const barRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
+  const [barWidth, setBarWidth] = useState(0)
+  const [firstIndex, setFirstIndex] = useState(0)
   const [dragId, setDragId] = useState<string | null>(null)
   const [dragOffset, setDragOffset] = useState(0)
   const suppressClick = useRef(false)
-  const prevTop = useRef(new Map<string, number>())
+  const prevLeft = useRef(new Map<string, number>())
   const dragStart = useRef({ pos: 0, layout: 0, grab: 0, size: 0 })
-  const pointerY = useRef(0)
+  const pointerX = useRef(0)
   const notesRef = useRef(notes)
   notesRef.current = notes
 
-  const noteRow = (id: string) => listRef.current?.querySelector<HTMLElement>(`[data-note-id="${CSS.escape(id)}"]`)
+  useLayoutEffect(() => {
+    const bar = barRef.current
+    if (!bar) return
+    const update = () => setBarWidth(bar.clientWidth)
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(bar)
+    return () => observer.disconnect()
+  }, [])
+
+  // 按每个标签实际标题宽度估算所需宽度（96~200px）：长标题会多占宽、减少同屏标签数，余量均分给可见标签；超过上限则省略并 hover 显示全称
+  const tabMetrics = notes.map((note) => {
+    const text = renamingId === note.id ? oneLine(draft).trim() || '无标题' : label(note)
+    const m = measureTab(text)
+    return renamingId === note.id ? { width: Math.max(m.width, 136), truncated: m.truncated } : m
+  })
+  const totalWidth = tabMetrics.reduce((sum, item) => sum + item.width, 0)
+  const overflowing = barWidth > 0 && totalWidth > barWidth
+  const avail = Math.max(TAB_MIN, barWidth - 80)
+
+  const spanWidth = (from: number, toExclusive: number) => {
+    let sum = 0
+    for (let i = from; i < toExclusive; i++) sum += tabMetrics[i].width
+    return sum
+  }
+
+  const fitEnd = (from: number) => {
+    let end = from + 1
+    let sum = tabMetrics[from]?.width ?? TAB_MIN
+    while (end < notes.length && sum + tabMetrics[end].width <= avail) {
+      sum += tabMetrics[end].width
+      end += 1
+    }
+    return end
+  }
+
+  let startIndex = 0
+  let endIndex = notes.length
+  if (overflowing && notes.length > 0) {
+    startIndex = Math.max(0, Math.min(firstIndex, notes.length - 1))
+    while (startIndex > 0 && spanWidth(startIndex - 1, notes.length) <= avail) {
+      startIndex -= 1
+    }
+    endIndex = fitEnd(startIndex)
+  }
+
+  const visibleNotes = overflowing ? notes.slice(startIndex, endIndex) : notes
+  const visibleIdsRef = useRef<string[]>([])
+  visibleIdsRef.current = visibleNotes.map((note) => note.id)
+  const startIndexRef = useRef(0)
+  startIndexRef.current = startIndex
+  const canLeft = overflowing && startIndex > 0
+  const canRight = overflowing && endIndex < notes.length
+
+  const noteTab = (id: string) => listRef.current?.querySelector<HTMLElement>(`[data-note-id="${CSS.escape(id)}"]`)
 
   const followPointer = (id: string) => {
     const list = listRef.current
-    const el = noteRow(id)
+    const el = noteTab(id)
     if (!list || !el) return
-    const offset = pointerY.current - dragStart.current.pos - (el.offsetTop - dragStart.current.layout)
+    const offset = pointerX.current - dragStart.current.pos - (el.offsetLeft - dragStart.current.layout)
     const items = list.querySelectorAll<HTMLElement>('[data-note-id]')
     const first = items[0]
     const last = items[items.length - 1]
     if (!first || !last) return setDragOffset(offset)
-    const min = first.offsetTop - el.offsetTop
-    const max = last.offsetTop + last.offsetHeight - el.offsetHeight - el.offsetTop
+    const min = first.offsetLeft - el.offsetLeft
+    const max = last.offsetLeft + last.offsetWidth - el.offsetWidth - el.offsetLeft
     setDragOffset(Math.min(max, Math.max(min, offset)))
   }
 
-  const dropOrder = (clientY: number, id: string) => {
+  const dropOrder = (clientX: number, id: string) => {
     const list = listRef.current
     if (!list) return null
-    const ids = notesRef.current.map((note) => note.id)
-    const raw = clientY - list.getBoundingClientRect().top + list.scrollTop - dragStart.current.grab
+    const visibleIds = visibleIdsRef.current
+    const raw = clientX - list.getBoundingClientRect().left - dragStart.current.grab
     const items = list.querySelectorAll<HTMLElement>('[data-note-id]')
     const first = items[0]
     const last = items[items.length - 1]
     const start =
       first && last
-        ? Math.min(last.offsetTop + last.offsetHeight - dragStart.current.size, Math.max(first.offsetTop, raw))
+        ? Math.min(last.offsetLeft + last.offsetWidth - dragStart.current.size, Math.max(first.offsetLeft, raw))
         : raw
-    return moveTo(ids, id, dropIndex(list, 'data-note-id', 'y', start, start + dragStart.current.size, id, ids))
+    const movedVisible = moveTo(
+      visibleIds,
+      id,
+      dropIndex(list, 'data-note-id', 'x', start, start + dragStart.current.size, id, visibleIds)
+    )
+    if (!movedVisible) return null
+    const allIds = notesRef.current.map((note) => note.id)
+    const s = startIndexRef.current
+    return [...allIds.slice(0, s), ...movedVisible, ...allIds.slice(s + visibleIds.length)]
   }
 
   const reorder = (ids: string[]) => {
@@ -1057,48 +1162,77 @@ export function NotesTool() {
   }
 
   const startDrag = (event: ReactPointerEvent, id: string) => {
+    if (event.button !== 0) return
     if (event.target instanceof HTMLElement && event.target.closest('input, button[aria-label="删除"]')) return
     setSelectedId(id)
     startPointerDrag({
       event,
-      axis: 'y',
+      axis: 'x',
       onActivate: () => {
         const list = listRef.current
-        const el = noteRow(id)
-        const pointer = list ? event.clientY - list.getBoundingClientRect().top + list.scrollTop : 0
+        const el = noteTab(id)
+        const pointer = list ? event.clientX - list.getBoundingClientRect().left : 0
         dragStart.current = {
-          pos: event.clientY,
-          layout: el?.offsetTop ?? 0,
-          grab: pointer - (el?.offsetTop ?? 0),
-          size: el?.offsetHeight ?? 0
+          pos: event.clientX,
+          layout: el?.offsetLeft ?? 0,
+          grab: pointer - (el?.offsetLeft ?? 0),
+          size: el?.offsetWidth ?? 0
         }
         setDragId(id)
         setDragOffset(0)
       },
-      onMove: (y) => {
-        pointerY.current = y
-        const next = dropOrder(y, id)
+      onMove: (x) => {
+        pointerX.current = x
+        const next = dropOrder(x, id)
         if (next && listRef.current) {
-          capturePositions(listRef.current, 'data-note-id', 'y', prevTop.current)
+          capturePositions(listRef.current, 'data-note-id', 'x', prevLeft.current)
           reorder(next)
         }
         followPointer(id)
       },
       onEnd: () => {
         suppressClick.current = true
-        prevTop.current.clear()
+        prevLeft.current.clear()
         setDragId(null)
         setDragOffset(0)
       }
     })
   }
 
-  useFlipSlide(dragId !== null, listRef, 'data-note-id', 'y', dragId, prevTop, [notes, dragId])
+  useFlipSlide(dragId !== null, listRef, 'data-note-id', 'x', dragId, prevLeft, [notes, dragId])
   useLayoutEffect(() => {
     if (dragId) followPointer(dragId)
     // 跟手位移要等这次重排画完再算，算早了用的是旧布局位
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [notes, dragId])
+
+  const stepStrip = (dir: -1 | 1) => {
+    if (!overflowing) return
+    if (dir < 0) {
+      setFirstIndex(Math.max(0, startIndex - 1))
+    } else if (endIndex < notes.length) {
+      setFirstIndex(Math.min(notes.length - 1, startIndex + 1))
+    }
+  }
+
+  useEffect(() => {
+    if (!overflowing) {
+      if (firstIndex !== 0) setFirstIndex(0)
+      return
+    }
+    const idx = selected ? notes.findIndex((note) => note.id === selected.id) : -1
+    if (idx < 0) return
+    if (idx < startIndex) {
+      setFirstIndex(idx)
+    } else if (idx >= endIndex) {
+      let next = startIndex
+      while (next < idx && fitEnd(next) <= idx) next += 1
+      if (next !== firstIndex) setFirstIndex(next)
+    } else if (startIndex !== firstIndex) {
+      setFirstIndex(startIndex)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected?.id, notes.length, barWidth, overflowing, totalWidth])
 
   const eatClick = () => {
     if (!suppressClick.current) return false
@@ -1107,32 +1241,97 @@ export function NotesTool() {
   }
 
   return (
-    <div className="relative flex min-h-0 w-full flex-1 flex-col">
-      <aside className="absolute inset-y-0 left-[max(0px,calc((100%-48rem)/2-0.75rem-11rem))] flex w-[min(11rem,max(0px,calc((100%-48rem)/2-0.75rem)))] flex-col overflow-hidden">
+    <div className="flex min-h-0 w-full flex-1 flex-col overflow-hidden rounded-lg border border-border bg-muted">
+      <div
+        ref={barRef}
+        className="flex h-9 shrink-0 items-stretch bg-background/60 select-none"
+        onDoubleClick={(event) => {
+          const target = event.target
+          if (!(target instanceof HTMLElement) || target.closest('[data-note-tab], button')) return
+          create()
+        }}
+      >
+        {overflowing && (
+          <button
+            type="button"
+            title="向左"
+            disabled={!canLeft}
+            className="flex w-10 shrink-0 cursor-pointer items-center justify-center border-r border-b border-border text-muted-foreground transition-colors hover:bg-accent/40 hover:text-foreground disabled:cursor-default disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
+            onClick={() => stepStrip(-1)}
+          >
+            <TabArrow dir="left" />
+          </button>
+        )}
         <div
           ref={listRef}
-          className="relative flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto"
-          onDoubleClick={(event) => {
-            const target = event.target
-            if (!(target instanceof HTMLElement) || target.closest('[data-note-row]')) return
-            create()
+          className={cn(
+            'relative flex min-w-0 items-stretch overflow-hidden',
+            overflowing ? 'flex-1' : 'max-w-full'
+          )}
+          onWheel={(event) => {
+            if (!overflowing) return
+            const delta = event.deltaY || event.deltaX
+            if (delta === 0) return
+            event.preventDefault()
+            stepStrip(delta > 0 ? 1 : -1)
           }}
         >
-          {notes.map((note) => {
+          {visibleNotes.map((note, idx) => {
+            const realIndex = startIndex + idx
+            const metric = tabMetrics[realIndex] ?? { width: TAB_MIN, truncated: false }
             const on = note.id === selected?.id
             const dragging = dragId === note.id
+            const hideRightBorder = overflowing && idx === visibleNotes.length - 1
+            const titleText = label(note)
+            const titleButton = (
+              <button
+                type="button"
+                className="h-full min-w-0 flex-1 cursor-pointer truncate pl-3 pr-1 text-left text-sm"
+                onClick={() => {
+                  if (eatClick()) return
+                  setSelectedId(note.id)
+                  if (!overflowing) return
+                  if (idx === 0 && startIndex > 0 && fitEnd(startIndex - 1) > realIndex) {
+                    setFirstIndex(startIndex - 1)
+                  } else if (idx === visibleNotes.length - 1 && endIndex < notes.length) {
+                    let next = startIndex + 1
+                    while (next < realIndex && fitEnd(next) <= realIndex + 1) next += 1
+                    if (fitEnd(next) > realIndex) setFirstIndex(next)
+                  }
+                }}
+                onDoubleClick={(event) => {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  startRename(note)
+                }}
+              >
+                {titleText}
+              </button>
+            )
             return (
               <div
                 key={note.id}
-                data-note-row
+                data-note-tab
                 data-note-id={note.id}
                 className={cn(
-                  'flex h-8 w-full items-center rounded-md pr-0.5 text-[13px] font-medium text-muted-foreground',
-                  on ? 'bg-accent' : 'hover:bg-accent',
-                  dragging && 'relative z-10'
+                  'relative flex h-full min-w-0 cursor-pointer items-center gap-1 pr-1.5 text-sm transition-colors',
+                  !overflowing && 'min-w-24 max-w-[200px] shrink-0',
+                  !hideRightBorder && 'border-r border-border',
+                  on
+                    ? 'bg-muted text-foreground before:absolute before:inset-x-0 before:top-0 before:h-0.5 before:bg-primary'
+                    : 'border-b border-border text-muted-foreground hover:bg-accent/40 hover:text-foreground',
+                  dragging && 'z-20 shadow-md ring-1 ring-foreground/25'
                 )}
-                style={dragging ? { transform: `translateY(${dragOffset}px)` } : undefined}
+                style={{
+                  ...(overflowing ? { flex: `1 1 ${metric.width}px` } : {}),
+                  ...(dragging ? { transform: `translateX(${dragOffset}px)` } : {})
+                }}
                 onPointerDown={(event) => startDrag(event, note.id)}
+                onAuxClick={(event) => {
+                  if (event.button !== 1) return
+                  event.preventDefault()
+                  remove(note.id)
+                }}
               >
                 {renamingId === note.id ? (
                   <Input
@@ -1140,7 +1339,7 @@ export function NotesTool() {
                     value={draft}
                     placeholder="无标题"
                     aria-label="重命名"
-                    className="h-8 min-w-0 flex-1 px-2 text-[13px] text-foreground"
+                    className="ml-1 h-7 min-w-0 flex-1 px-1.5 text-sm text-foreground"
                     onChange={(event) => setDraft(oneLine(event.target.value))}
                     onFocus={(event) => {
                       const end = event.currentTarget.value.length
@@ -1162,22 +1361,13 @@ export function NotesTool() {
                       }
                     }}
                   />
+                ) : metric.truncated ? (
+                  <Tooltip delayDuration={1000}>
+                    <TooltipTrigger asChild>{titleButton}</TooltipTrigger>
+                    <TooltipContent side="bottom">{titleText}</TooltipContent>
+                  </Tooltip>
                 ) : (
-                  <button
-                    type="button"
-                    className="h-8 min-w-0 flex-1 cursor-pointer truncate px-2 text-left"
-                    onClick={() => {
-                      if (eatClick()) return
-                      setSelectedId(note.id)
-                    }}
-                    onDoubleClick={(event) => {
-                      event.preventDefault()
-                      event.stopPropagation()
-                      startRename(note)
-                    }}
-                  >
-                    {label(note)}
-                  </button>
+                  titleButton
                 )}
                 <button
                   type="button"
@@ -1188,26 +1378,35 @@ export function NotesTool() {
                     remove(note.id)
                   }}
                 >
-                  <X className="size-3" />
+                  <X className="size-3.5" />
                 </button>
               </div>
             )
           })}
-          <div className="min-h-8 flex-1" />
         </div>
-      </aside>
-      <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col overflow-hidden rounded-lg border border-border bg-muted">
-        {selected ? (
-          <NoteEditor
-            key={selected.id}
-            note={selected}
-            autoFocus={focusId === selected.id}
-            onChange={(html) => patchBody(selected.id, html)}
-          />
-        ) : (
-          <div className="min-h-0 flex-1" />
+        {!overflowing && <div className="min-w-4 flex-1 border-b border-border" />}
+        {overflowing && (
+          <button
+            type="button"
+            title="向右"
+            disabled={!canRight}
+            className="flex w-10 shrink-0 cursor-pointer items-center justify-center border-l border-b border-border text-muted-foreground transition-colors hover:bg-accent/40 hover:text-foreground disabled:cursor-default disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
+            onClick={() => stepStrip(1)}
+          >
+            <TabArrow dir="right" />
+          </button>
         )}
       </div>
+      {selected ? (
+        <NoteEditor
+          key={selected.id}
+          note={selected}
+          autoFocus={focusId === selected.id}
+          onChange={(html) => patchBody(selected.id, html)}
+        />
+      ) : (
+        <div className="min-h-0 flex-1" />
+      )}
     </div>
   )
 }
