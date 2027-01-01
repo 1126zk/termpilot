@@ -7,6 +7,8 @@ export interface SshHop {
   hasSecret?: boolean
   /** 用本机默认私钥登录，不再使用密码。 */
   useKey?: boolean
+  /** 关联的已有主机 id；有值时表单保持「选择已有主机」状态并显示该主机标签。 */
+  sourceId?: string
 }
 
 /** 创建或修改一条跳板。secret 为明文，只在 IPC 调用内存中短暂存在。 */
@@ -18,6 +20,8 @@ export interface SshHopInput {
   secret?: string
   /** 用本机默认私钥登录，不再使用密码。 */
   useKey?: boolean
+  /** undefined 表示保留原关联，空字符串表示取消关联改为手动填写。 */
+  sourceId?: string
 }
 
 /**

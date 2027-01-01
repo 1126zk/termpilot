@@ -318,6 +318,146 @@ func TestJumpSecretsLifecycle(t *testing.T) {
 	}
 }
 
+func TestJumpSourceIDAndSync(t *testing.T) {
+	s := newStore(t)
+	hook := &hookRecorder{}
+	s.AddSyncHook(hook)
+
+	src, err := s.Create(&SessionInput{
+		Name: "bastion", Host: "10.0.0.1", Port: 22, Username: "ops", Secret: strPtr("pw1"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := s.Create(&SessionInput{
+		Name: "target", Host: "10.0.0.2", Port: 22, Username: "root",
+		Jumps: &[]SshHopInput{
+			{Host: src.Host, Port: src.Port, Username: src.Username, Secret: strPtr("pw1"), SourceID: strPtr(src.ID)},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(target.Jumps) != 1 || target.Jumps[0].SourceID != src.ID {
+		t.Fatalf("Create 未保留 SourceID: %+v", target.Jumps)
+	}
+
+	got, err := s.Get(target.ID)
+	if err != nil || len(got.Jumps) != 1 || got.Jumps[0].SourceID != src.ID {
+		t.Fatalf("Get 未保留 SourceID: %+v err=%v", got, err)
+	}
+
+	dup, err := s.Duplicate(target.ID)
+	if err != nil || len(dup.Jumps) != 1 || dup.Jumps[0].SourceID != src.ID {
+		t.Fatalf("Duplicate 未保留 SourceID: %+v err=%v", dup, err)
+	}
+
+	// SourceID 为 nil 时保留原关联
+	kept, err := s.Update(target.ID, &SessionInput{
+		Name: target.Name, Host: target.Host, Port: target.Port, Username: target.Username,
+		Jumps: &[]SshHopInput{{Host: src.Host, Port: src.Port, Username: src.Username}},
+	})
+	if err != nil || len(kept.Jumps) != 1 || kept.Jumps[0].SourceID != src.ID {
+		t.Fatalf("Update(SourceID=nil) 应保留 SourceID: %+v err=%v", kept, err)
+	}
+
+	// ApplySshConfig 也应保留 SourceID
+	if err := s.ApplySshConfig(target.ID, SshConfigApply{
+		HostName: target.Host, Port: target.Port, Username: target.Username,
+		Jumps: []SshHop{{Host: src.Host, Port: src.Port, Username: src.Username}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	afterApply, err := s.Get(target.ID)
+	if err != nil || len(afterApply.Jumps) != 1 || afterApply.Jumps[0].SourceID != src.ID {
+		t.Fatalf("ApplySshConfig 应保留 SourceID: %+v err=%v", afterApply, err)
+	}
+
+	// 更新源主机（地址、端口、用户、密码）应同步到所有引用它的跳板，并触发 OnSessionSaved
+	hook.saved = nil
+	if _, err := s.Update(src.ID, &SessionInput{
+		Name: src.Name, Host: "10.0.0.9", Port: 2222, Username: "admin", Secret: strPtr("pw2"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	synced, err := s.Get(target.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(synced.Jumps) != 1 || synced.Jumps[0].Host != "10.0.0.9" || synced.Jumps[0].Port != 2222 ||
+		synced.Jumps[0].Username != "admin" || !synced.Jumps[0].HasSecret || synced.Jumps[0].SourceID != src.ID {
+		t.Fatalf("源主机修改后未同步: %+v", synced.Jumps)
+	}
+	secrets, err := s.GetJumpSecrets(target.ID)
+	if err != nil || len(secrets) != 1 || secrets[0] != "pw2" {
+		t.Fatalf("源主机修改后密码未同步: %q err=%v", secrets, err)
+	}
+	syncedIDs := map[string]bool{}
+	for _, saved := range hook.saved {
+		syncedIDs[saved.ID] = true
+	}
+	if !syncedIDs[target.ID] || !syncedIDs[dup.ID] {
+		t.Fatalf("源主机修改后未触发引用会话的 OnSessionSaved: %+v", syncedIDs)
+	}
+
+	// 源主机改用密钥登录后，引用跳板应同步为 UseKey=true 且清掉跳板密码
+	useKeyTrue := true
+	if _, err := s.Update(src.ID, &SessionInput{
+		Name: src.Name, Host: "10.0.0.9", Port: 2222, Username: "admin", UseKey: &useKeyTrue,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	syncedKey, err := s.Get(target.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(syncedKey.Jumps) != 1 || !syncedKey.Jumps[0].UseKey || syncedKey.Jumps[0].HasSecret || syncedKey.Jumps[0].SourceID != src.ID {
+		t.Fatalf("源主机切换密钥后未同步: %+v", syncedKey.Jumps)
+	}
+
+	// 源主机切回密码登录后，恢复使用源主机已保存的密码
+	useKeyFalse := false
+	if _, err := s.Update(src.ID, &SessionInput{
+		Name: src.Name, Host: "10.0.0.9", Port: 2222, Username: "admin", UseKey: &useKeyFalse,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	syncedPwd, err := s.Get(target.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(syncedPwd.Jumps) != 1 || syncedPwd.Jumps[0].UseKey || !syncedPwd.Jumps[0].HasSecret {
+		t.Fatalf("源主机切回密码后未同步: %+v", syncedPwd.Jumps)
+	}
+	secrets, err = s.GetJumpSecrets(target.ID)
+	if err != nil || len(secrets) != 1 || secrets[0] != "pw2" {
+		t.Fatalf("源主机切回密码后未恢复密码: %q err=%v", secrets, err)
+	}
+
+	// 删除源主机不应破坏引用会话里的跳板快照
+	if ok, err := s.Delete(src.ID); err != nil || !ok {
+		t.Fatalf("Delete src: ok=%v err=%v", ok, err)
+	}
+	afterDelete, err := s.Get(target.ID)
+	if err != nil || len(afterDelete.Jumps) != 1 || afterDelete.Jumps[0].Host != "10.0.0.9" ||
+		afterDelete.Jumps[0].Port != 2222 || afterDelete.Jumps[0].Username != "admin" {
+		t.Fatalf("删除源主机后跳板快照受损: %+v err=%v", afterDelete, err)
+	}
+	secrets, err = s.GetJumpSecrets(target.ID)
+	if err != nil || len(secrets) != 1 || secrets[0] != "pw2" {
+		t.Fatalf("删除源主机后跳板密码受损: %q err=%v", secrets, err)
+	}
+
+	// SourceID 为空字符串时清除关联
+	cleared, err := s.Update(target.ID, &SessionInput{
+		Name: target.Name, Host: target.Host, Port: target.Port, Username: target.Username,
+		Jumps: &[]SshHopInput{{Host: "10.0.0.9", Port: 2222, Username: "admin", SourceID: strPtr("")}},
+	})
+	if err != nil || len(cleared.Jumps) != 1 || cleared.Jumps[0].SourceID != "" {
+		t.Fatalf("Update(SourceID=\"\") 应清除 SourceID: %+v err=%v", cleared, err)
+	}
+}
+
 func TestPublicIDUnique(t *testing.T) {
 	s := newStore(t)
 	seen := map[string]bool{}

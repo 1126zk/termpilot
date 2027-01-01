@@ -11,6 +11,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -515,13 +516,20 @@ func (s *Store) Update(id string, patch *SessionInput) (*SessionConfig, error) {
 	}
 
 	var secret any
+	var secretEncrypted string
 	if patch.Secret != nil {
 		enc, err := s.encryptSecret(patch.Secret)
 		if err != nil {
 			return nil, err
 		}
+		if enc != nil {
+			secretEncrypted = *enc
+		}
 		secret = nullStringArg(enc)
 	} else {
+		if existing.secret.Valid {
+			secretEncrypted = existing.secret.String
+		}
 		secret = nullSQL(existing.secret)
 	}
 
@@ -575,12 +583,95 @@ func (s *Store) Update(id string, patch *SessionInput) (*SessionConfig, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := s.syncJumpSource(id, patch.Host, patch.Port, patch.Username, secretEncrypted, useKey != 0); err != nil {
+		return nil, err
+	}
 	saved, err := s.Get(id)
 	if err != nil {
 		return nil, err
 	}
 	s.publishSaved(id)
 	return saved, nil
+}
+
+// syncJumpSource 源主机更新后，同步所有关联它的跳板记录（保留 sourceId），并触发回调更新 ~/.ssh/config。
+func (s *Store) syncJumpSource(sourceID, host string, port int, username, secretEncrypted string, useKey bool) error {
+	type pendingUpdate struct {
+		id    string
+		jumps string
+	}
+	rows, err := s.db.Query(
+		`SELECT id, jumps FROM sessions WHERE id != ? AND jumps IS NOT NULL AND jumps != ''`,
+		sourceID,
+	)
+	if err != nil {
+		return err
+	}
+	nextSecret := secretEncrypted
+	if useKey {
+		nextSecret = ""
+	}
+	var updates []pendingUpdate
+	for rows.Next() {
+		var id string
+		var raw sql.NullString
+		if err := rows.Scan(&id, &raw); err != nil {
+			rows.Close()
+			return err
+		}
+		records := decodeJumps(nullStr(raw))
+		if len(records) == 0 {
+			continue
+		}
+		changed := false
+		for i := range records {
+			if records[i].SourceID != sourceID {
+				continue
+			}
+			if records[i].Host != host ||
+				records[i].Port != port ||
+				records[i].Username != username ||
+				records[i].UseKey != useKey ||
+				records[i].SecretEncrypted != nextSecret {
+				records[i].Host = host
+				records[i].Port = port
+				records[i].Username = username
+				records[i].UseKey = useKey
+				records[i].SecretEncrypted = nextSecret
+				changed = true
+			}
+		}
+		if !changed {
+			continue
+		}
+		data, err := json.Marshal(records)
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		updates = append(updates, pendingUpdate{id: id, jumps: string(data)})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if len(updates) == 0 {
+		return nil
+	}
+	now := nowMillis()
+	for _, u := range updates {
+		if _, err := s.db.Exec(
+			`UPDATE sessions SET jumps = ?, updated_at = ? WHERE id = ?`,
+			u.jumps, now, u.id,
+		); err != nil {
+			return err
+		}
+		s.publishSaved(u.id)
+	}
+	return nil
 }
 
 // Delete 对应 TS delete()。

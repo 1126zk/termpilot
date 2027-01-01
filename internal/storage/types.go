@@ -26,16 +26,20 @@ type SshHop struct {
 	HasSecret bool   `json:"hasSecret,omitempty"`
 	// UseKey 为真时按系统 ssh 的默认私钥登录这一跳，不使用密码。
 	UseKey bool `json:"useKey,omitempty"`
+	// SourceID 为关联的已有主机 id；有值时表单保持「选择已有主机」状态并显示该主机标签。
+	SourceID string `json:"sourceId,omitempty"`
 }
 
 // SshHopInput 创建或修改一跳的输入，Secret 为明文，只在 IPC 调用内存中短暂存在。
-// UseKey 为 nil 表示不修改这一跳原来的登录方式。
+// UseKey / SourceID 为 nil 表示不修改这一跳原来的值。
 type SshHopInput struct {
 	Host     string  `json:"host"`
 	Port     int     `json:"port"`
 	Username string  `json:"username"`
 	Secret   *string `json:"secret,omitempty"`
 	UseKey   *bool   `json:"useKey,omitempty"`
+	// SourceID 为 nil 表示保留原关联，空字符串表示取消关联改为手动填写。
+	SourceID *string `json:"sourceId,omitempty"`
 }
 
 // SshAlgorithms 保留 OpenSSH 的 + / ^ / - 前缀，拨号时再交给 ssh2。
