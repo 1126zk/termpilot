@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import DOMPurify from 'dompurify'
-import { X } from 'lucide-react'
+import { Maximize, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -13,6 +13,11 @@ import { capturePositions, dropIndex, moveTo, startPointerDrag, useFlipSlide } f
 const STORAGE_KEY = 'termpilot.tool.notes'
 const DB_NAME = 'termpilot.notes'
 const STORE = 'images'
+const LINE_HEIGHT = 22
+const PREVIEW_MIN_SCALE = 0.1
+const PREVIEW_MAX_SCALE = 16
+const PREVIEW_ZOOM_STEP = 1.25
+const PREVIEW_PADDING = 48
 /** 存盘时图片不带 blob 地址，只留这个占位，打开时再换成库里的图 */
 const PLACEHOLDER =
   'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'
@@ -36,7 +41,7 @@ function escapeHtml(text: string) {
 function sanitize(html: string) {
   // 粘贴来的 color / font 是给浅色底用的，留在深色底上会看不清。颜色只跟主题。
   return DOMPurify.sanitize(html, {
-    ADD_ATTR: ['data-note-img'],
+    ADD_ATTR: ['data-note-img', 'data-note-w'],
     FORBID_TAGS: ['font'],
     FORBID_ATTR: ['style', 'color', 'class', 'face', 'size', 'bgcolor'],
   })
@@ -105,6 +110,9 @@ function serialize(el: HTMLElement) {
     }
     img.setAttribute('src', PLACEHOLDER)
     img.setAttribute('alt', '')
+    const rawW = Number(img.getAttribute('data-note-w'))
+    if (Number.isFinite(rawW) && rawW > 0) img.setAttribute('data-note-w', String(Math.round(rawW)))
+    else img.removeAttribute('data-note-w')
   }
   const text = (clone.textContent ?? '').replace(/\u00a0/g, ' ').trim()
   if (!text && !clone.querySelector('img') && !hasLineBreaks(clone)) return ''
@@ -665,17 +673,40 @@ function lineAt(tops: number[], top: number) {
 }
 
 function NoteEditor(props: { note: Note; autoFocus: boolean; onChange: (html: string) => void }) {
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const editorWrapRef = useRef<HTMLDivElement>(null)
   const ref = useRef<HTMLDivElement>(null)
   const urls = useRef<string[]>([])
   const onChange = useRef(props.onChange)
   onChange.current = props.onChange
+  const [viewportHeight, setViewportHeight] = useState(0)
   const [tops, setTops] = useState<number[]>([0])
   const [current, setCurrent] = useState<{ top: number; height: number } | null>(null)
-  const [imageMenu, setImageMenu] = useState<{ x: number; y: number; id: string } | null>(null)
+  const [imageMenu, setImageMenu] = useState<{ x: number; y: number; id: string; resized: boolean } | null>(null)
+  const [imgOverlay, setImgOverlay] = useState<{
+    img: HTMLImageElement
+    left: number
+    top: number
+    width: number
+    height: number
+  } | null>(null)
+  const [resizing, setResizing] = useState(false)
+  const resizingRef = useRef(false)
   const [preview, setPreview] = useState<string | null>(null)
-  const previewSrc = useRef<string | null>(null)
-  if (preview) previewSrc.current = preview
   const marksRef = useRef<{ marks: LineMark[]; synthetic: boolean }>({ marks: [], synthetic: false })
+  const overlayFor = (img: HTMLImageElement) => {
+    const wrap = editorWrapRef.current
+    if (!wrap || !img.isConnected) return null
+    const base = wrap.getBoundingClientRect()
+    const rect = img.getBoundingClientRect()
+    return {
+      img,
+      left: rect.left - base.left,
+      top: rect.top - base.top,
+      width: rect.width,
+      height: rect.height
+    }
+  }
   const measure = () => {
     const el = ref.current
     if (!el) return
@@ -684,6 +715,20 @@ function NoteEditor(props: { note: Note; autoFocus: boolean; onChange: (html: st
     const topsOnly = next.marks.map((mark) => mark.top)
     setTops((prev) => (sameTops(prev, topsOnly) ? prev : topsOnly))
     trackRef.current()
+    setImgOverlay((prev) => {
+      if (!prev) return prev
+      const nextBox = overlayFor(prev.img)
+      if (!nextBox) return null
+      if (
+        Math.abs(nextBox.left - prev.left) < 0.5 &&
+        Math.abs(nextBox.top - prev.top) < 0.5 &&
+        Math.abs(nextBox.width - prev.width) < 0.5 &&
+        Math.abs(nextBox.height - prev.height) < 0.5
+      ) {
+        return prev
+      }
+      return nextBox
+    })
   }
   const measureRef = useRef(measure)
   measureRef.current = measure
@@ -708,14 +753,29 @@ function NoteEditor(props: { note: Note; autoFocus: boolean; onChange: (html: st
   }
   trackRef.current = track
 
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const update = () => setViewportHeight(el.clientHeight)
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
   useEffect(() => {
     const el = ref.current
     if (!el) return
     let cancelled = false
+    setImgOverlay(null)
     el.innerHTML = toEditorHtml(props.note)
+    const imgs = [...el.querySelectorAll<HTMLImageElement>('img[data-note-img]')]
+    for (const img of imgs) {
+      const w = Number(img.getAttribute('data-note-w'))
+      if (Number.isFinite(w) && w > 0) img.style.width = `${Math.round(w)}px`
+    }
     if (props.autoFocus) el.focus()
     measureRef.current()
-    const imgs = [...el.querySelectorAll<HTMLImageElement>('img[data-note-img]')]
     void (async () => {
       for (const img of imgs) {
         const id = img.getAttribute('data-note-img')
@@ -744,9 +804,64 @@ function NoteEditor(props: { note: Note; autoFocus: boolean; onChange: (html: st
   const sync = () => {
     const el = ref.current
     if (!el) return
+    setImgOverlay((prev) => (prev && !prev.img.isConnected ? null : prev))
     const html = serialize(el)
     onChange.current(html)
     measure()
+  }
+
+  const startImgResize = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (event.button !== 0 || !imgOverlay || !ref.current) return
+    event.preventDefault()
+    event.stopPropagation()
+    const editor = ref.current
+    const img = imgOverlay.img
+    const startRect = img.getBoundingClientRect()
+    const startX = event.clientX
+    const startY = event.clientY
+    const startWidth = startRect.width
+    const startHeight = startRect.height
+    const aspect = startHeight > 0 ? startWidth / startHeight : 1
+    const minWidth = Math.min(64, img.naturalWidth || 64)
+    const style = getComputedStyle(editor)
+    const maxWidth = Math.max(
+      minWidth,
+      editor.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0)
+    )
+    let finalWidth = Math.round(startWidth)
+    resizingRef.current = true
+    setResizing(true)
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - startX
+      const dy = (moveEvent.clientY - startY) * aspect
+      const delta = Math.abs(dx) >= Math.abs(dy) ? dx : dy
+      const nextWidth = Math.round(Math.min(maxWidth, Math.max(minWidth, startWidth + delta)))
+      finalWidth = nextWidth
+      img.style.width = `${nextWidth}px`
+      const nextBox = overlayFor(img)
+      if (nextBox) setImgOverlay(nextBox)
+      measureRef.current()
+    }
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+      resizingRef.current = false
+      setResizing(false)
+      if (finalWidth !== Math.round(startWidth)) {
+        img.dataset.noteW = String(finalWidth)
+        sync()
+      } else {
+        const nextBox = overlayFor(img)
+        if (nextBox) setImgOverlay(nextBox)
+      }
+    }
+
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
   }
 
   useEffect(() => {
@@ -827,7 +942,7 @@ function NoteEditor(props: { note: Note; autoFocus: boolean; onChange: (html: st
   }
 
   return (
-    <div className="relative min-h-0 flex-1 overflow-auto">
+    <div ref={scrollRef} className="relative min-h-0 flex-1 overflow-auto">
       <div className="relative flex min-h-full">
         {current && (
           <div
@@ -846,14 +961,46 @@ function NoteEditor(props: { note: Note; autoFocus: boolean; onChange: (html: st
             </span>
           ))}
         </div>
-        <div className="relative min-h-full min-w-0 flex-1">
+        <div
+          ref={editorWrapRef}
+          className="relative min-h-full min-w-0 flex-1"
+          onPointerMove={(event) => {
+            if (resizingRef.current) return
+            const target = event.target
+            if (target instanceof HTMLImageElement && noteImageId(target) && target.complete && target.naturalWidth > 1) {
+              const nextBox = overlayFor(target)
+              setImgOverlay((prev) => {
+                if (!nextBox) return null
+                if (
+                  prev &&
+                  prev.img === nextBox.img &&
+                  Math.abs(prev.left - nextBox.left) < 0.5 &&
+                  Math.abs(prev.top - nextBox.top) < 0.5 &&
+                  Math.abs(prev.width - nextBox.width) < 0.5 &&
+                  Math.abs(prev.height - nextBox.height) < 0.5
+                ) {
+                  return prev
+                }
+                return nextBox
+              })
+              return
+            }
+            if (target instanceof Element && target.closest('[data-img-resize-handle]')) return
+            setImgOverlay((prev) => (prev ? null : prev))
+          }}
+          onPointerLeave={() => {
+            if (resizingRef.current) return
+            setImgOverlay((prev) => (prev ? null : prev))
+          }}
+        >
           <div
             ref={ref}
             contentEditable
             role="textbox"
             aria-multiline="true"
             suppressContentEditableWarning
-            className="note-body min-h-full w-full cursor-text bg-transparent pt-0 pr-2.5 pb-2 pl-2 text-sm leading-[22px] break-words whitespace-pre-wrap text-foreground outline-none [&_img]:my-2 [&_img]:block [&_img]:max-w-full [&_img]:cursor-zoom-in [&_img]:rounded-md [&>:first-child>img]:mt-0 [&_img:first-child]:mt-0"
+            style={{ paddingBottom: Math.max(8, viewportHeight - LINE_HEIGHT) }}
+            className="note-body min-h-full w-full cursor-text bg-transparent pt-0 pr-2.5 pl-2 text-sm leading-[22px] break-words whitespace-pre-wrap text-foreground outline-none [&_img]:my-2 [&_img]:block [&_img]:h-auto [&_img]:max-w-full [&_img]:cursor-zoom-in [&_img]:rounded-md [&>:first-child>img]:mt-0 [&_img:first-child]:mt-0"
             onInput={sync}
             onPaste={onPaste}
             onKeyDown={(event) => {
@@ -872,12 +1019,50 @@ function NoteEditor(props: { note: Note; autoFocus: boolean; onChange: (html: st
             onContextMenu={(event) => {
               const id = noteImageId(event.target)
               if (!id) return
+              const img = event.target instanceof Element ? event.target.closest('img[data-note-img]') : null
               event.preventDefault()
-              setImageMenu({ x: event.clientX, y: event.clientY, id })
+              setImageMenu({
+                x: event.clientX,
+                y: event.clientY,
+                id,
+                resized: img instanceof HTMLImageElement && img.hasAttribute('data-note-w')
+              })
             }}
             onFocus={track}
             onBlur={() => setCurrent(null)}
           />
+          {imgOverlay && (
+            <div
+              className={cn(
+                'pointer-events-none absolute rounded-md',
+                resizing && 'ring-1 ring-primary/60'
+              )}
+              style={{
+                left: imgOverlay.left,
+                top: imgOverlay.top,
+                width: imgOverlay.width,
+                height: imgOverlay.height
+              }}
+            >
+              {resizing && (
+                <span className="absolute top-1.5 left-1.5 rounded bg-background/85 px-1.5 py-0.5 text-sm leading-none text-foreground shadow-sm tabular-nums">
+                  {Math.round(imgOverlay.width)}px
+                </span>
+              )}
+              <button
+                type="button"
+                data-img-resize-handle
+                title="拖动缩放图片"
+                aria-label="拖动缩放图片"
+                className="pointer-events-auto absolute right-1.5 bottom-1.5 flex size-5 cursor-nwse-resize items-center justify-center rounded border border-border bg-background/85 text-muted-foreground shadow-sm transition-colors hover:bg-background hover:text-foreground"
+                onPointerDown={startImgResize}
+              >
+                <svg viewBox="0 0 12 12" className="size-3" fill="none" stroke="currentColor" strokeWidth={1.5} aria-hidden>
+                  <path d="M10 4L4 10M10 8L8 10" strokeLinecap="round" />
+                </svg>
+              </button>
+            </div>
+          )}
           {imageMenu &&
             createPortal(
               <DropdownMenu open onOpenChange={(open) => !open && setImageMenu(null)}>
@@ -896,37 +1081,297 @@ function NoteEditor(props: { note: Note; autoFocus: boolean; onChange: (html: st
                   onCloseAutoFocus={(event) => event.preventDefault()}
                 >
                   <DropdownMenuItem onSelect={() => copyNoteImage(imageMenu.id)}>复制</DropdownMenuItem>
+                  {imageMenu.resized && (
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        const img = ref.current?.querySelector(`img[data-note-img="${CSS.escape(imageMenu.id)}"]`)
+                        if (!(img instanceof HTMLImageElement)) return
+                        img.removeAttribute('data-note-w')
+                        img.style.width = ''
+                        setImgOverlay(null)
+                        sync()
+                      }}
+                    >
+                      还原大小
+                    </DropdownMenuItem>
+                  )}
                 </DropdownMenuContent>
               </DropdownMenu>,
               document.body
             )}
-          <Dialog open={preview !== null} onOpenChange={(open) => !open && setPreview(null)}>
-            <DialogContent
-              aria-describedby={undefined}
-              showCloseButton={false}
-              overlayClassName="bg-black/70"
-              className="w-fit max-w-[calc(100%-2rem)] bg-transparent p-0 shadow-none ring-0 sm:max-w-[calc(100%-2rem)]"
-              onCloseAutoFocus={(event) => {
-                event.preventDefault()
-                ref.current?.focus()
-              }}
-            >
-              {previewSrc.current && (
-                <div className="relative">
-                  <DialogTitle className="sr-only">图片</DialogTitle>
-                  <img src={previewSrc.current} alt="" className="max-h-[calc(100vh-4rem)] max-w-[calc(100vw-4rem)] rounded-md object-contain" />
-                  <DialogClose asChild>
-                    <Button variant="ghost" size="icon-sm" className="absolute top-2 right-2 bg-background/80">
-                      <X />
-                    </Button>
-                  </DialogClose>
-                </div>
-              )}
-            </DialogContent>
-          </Dialog>
+          <NoteImagePreviewDialog
+            src={preview}
+            onClose={() => setPreview(null)}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault()
+              ref.current?.focus()
+            }}
+          />
         </div>
       </div>
     </div>
+  )
+}
+
+function NoteImagePreviewDialog(props: {
+  src: string | null
+  onClose: () => void
+  onCloseAutoFocus: (event: Event) => void
+}) {
+  const open = props.src !== null
+  const shownSrc = useRef<string | null>(null)
+  if (props.src) shownSrc.current = props.src
+
+  const [stageNode, setStageNode] = useState<HTMLDivElement | null>(null)
+  const [size, setSize] = useState<{ w: number; h: number } | null>(null)
+  const [view, setView] = useState({ w: 0, h: 0 })
+  const [zoom, setZoom] = useState<number | null>(null)
+  const anchorRef = useRef<{ fx: number; fy: number; x: number; y: number } | null>(null)
+  const didDragRef = useRef(false)
+  const imgRef = useRef<HTMLImageElement | null>(null)
+
+  useEffect(() => {
+    setZoom(null)
+    setSize(null)
+  }, [props.src])
+
+  useEffect(() => {
+    if (!open || !stageNode) return
+    const update = () => setView({ w: stageNode.clientWidth, h: stageNode.clientHeight })
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(stageNode)
+    return () => observer.disconnect()
+  }, [open, stageNode])
+
+  useEffect(() => {
+    const img = imgRef.current
+    if (!open || !img || !img.complete || img.naturalWidth <= 0) return
+    setSize((prev) =>
+      prev && prev.w === img.naturalWidth && prev.h === img.naturalHeight
+        ? prev
+        : { w: img.naturalWidth, h: img.naturalHeight }
+    )
+  }, [open, props.src])
+
+  const fit =
+    size && view.w > 0 && view.h > 0
+      ? Math.min(1, Math.max(view.w - PREVIEW_PADDING, 1) / size.w, Math.max(view.h - PREVIEW_PADDING, 1) / size.h)
+      : 1
+  const scale = zoom ?? fit
+
+  const zoomTo = (next: number, at?: { x: number; y: number }) => {
+    const clamped = Math.min(PREVIEW_MAX_SCALE, Math.max(PREVIEW_MIN_SCALE, next))
+    if (stageNode && size) {
+      const rect = stageNode.getBoundingClientRect()
+      const x = at ? at.x - rect.left : rect.width / 2
+      const y = at ? at.y - rect.top : rect.height / 2
+      const contentW = Math.max(size.w * scale + PREVIEW_PADDING, rect.width)
+      const contentH = Math.max(size.h * scale + PREVIEW_PADDING, rect.height)
+      anchorRef.current = {
+        fx: (stageNode.scrollLeft + x) / contentW,
+        fy: (stageNode.scrollTop + y) / contentH,
+        x,
+        y
+      }
+    }
+    setZoom(clamped)
+  }
+
+  useLayoutEffect(() => {
+    const anchor = anchorRef.current
+    anchorRef.current = null
+    if (!stageNode || !anchor) return
+    stageNode.scrollLeft = anchor.fx * stageNode.scrollWidth - anchor.x
+    stageNode.scrollTop = anchor.fy * stageNode.scrollHeight - anchor.y
+  }, [zoom, stageNode])
+
+  const scaleRef = useRef(scale)
+  scaleRef.current = scale
+  const sizeRef = useRef(size)
+  sizeRef.current = size
+  const zoomToRef = useRef(zoomTo)
+  zoomToRef.current = zoomTo
+
+  useEffect(() => {
+    if (!open || !stageNode) return
+    const onWheel = (event: WheelEvent) => {
+      if (!sizeRef.current) return
+      event.preventDefault()
+      zoomToRef.current(
+        scaleRef.current * (event.deltaY < 0 ? PREVIEW_ZOOM_STEP : 1 / PREVIEW_ZOOM_STEP),
+        { x: event.clientX, y: event.clientY }
+      )
+    }
+    stageNode.addEventListener('wheel', onWheel, { passive: false })
+    return () => stageNode.removeEventListener('wheel', onWheel)
+  }, [open, stageNode])
+
+  useEffect(() => {
+    if (!open) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!sizeRef.current || event.ctrlKey || event.altKey || event.metaKey) return
+      if (event.key === '+' || event.key === '=') {
+        event.preventDefault()
+        zoomToRef.current(scaleRef.current * PREVIEW_ZOOM_STEP)
+      } else if (event.key === '-') {
+        event.preventDefault()
+        zoomToRef.current(scaleRef.current / PREVIEW_ZOOM_STEP)
+      } else if (event.key === '0') {
+        event.preventDefault()
+        setZoom(null)
+      } else if (event.key === '1') {
+        event.preventDefault()
+        zoomToRef.current(1)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [open])
+
+  const onStagePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !stageNode) return
+    if (event.target instanceof Element && event.target.closest('button')) return
+    const canPan = stageNode.scrollWidth > stageNode.clientWidth + 1 || stageNode.scrollHeight > stageNode.clientHeight + 1
+    const startX = event.clientX
+    const startY = event.clientY
+    const startLeft = stageNode.scrollLeft
+    const startTop = stageNode.scrollTop
+    didDragRef.current = false
+    if (canPan) event.preventDefault()
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - startX
+      const dy = moveEvent.clientY - startY
+      if (!didDragRef.current && (Math.abs(dx) > 4 || Math.abs(dy) > 4)) didDragRef.current = true
+      if (canPan && didDragRef.current) {
+        stageNode.scrollLeft = startLeft - dx
+        stageNode.scrollTop = startTop - dy
+      }
+    }
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+    }
+
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+  }
+
+  const zoomedIn = zoom !== null && zoom > fit + 1e-6
+  const pannable = Boolean(
+    stageNode && size && (size.w * scale + PREVIEW_PADDING > view.w + 1 || size.h * scale + PREVIEW_PADDING > view.h + 1)
+  )
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => !next && props.onClose()}>
+      <DialogContent
+        aria-describedby={undefined}
+        showCloseButton={false}
+        overlayClassName="bg-black/70"
+        className="inset-0 top-0 left-0 h-screen w-screen max-w-none translate-x-0 translate-y-0 rounded-none border-0 bg-transparent p-0 shadow-none ring-0 sm:max-w-none"
+        onCloseAutoFocus={props.onCloseAutoFocus}
+      >
+        <DialogTitle className="sr-only">图片</DialogTitle>
+        <div className="pointer-events-none fixed top-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-lg border border-border bg-background/90 px-1.5 py-1 shadow-md backdrop-blur">
+          <div className="pointer-events-auto flex items-center gap-1">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              title="缩小（-）"
+              aria-label="缩小"
+              onClick={() => zoomTo(scale / PREVIEW_ZOOM_STEP)}
+            >
+              <ZoomOut className="size-4" />
+            </Button>
+            <span className="w-12 text-center text-sm text-foreground tabular-nums">
+              {Math.round(scale * 100)}%
+            </span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              title="放大（+）"
+              aria-label="放大"
+              onClick={() => zoomTo(scale * PREVIEW_ZOOM_STEP)}
+            >
+              <ZoomIn className="size-4" />
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-sm"
+              title="适应窗口（0）"
+              onClick={() => setZoom(null)}
+            >
+              <Maximize className="size-4" />
+              适应
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-sm"
+              title="原始大小（1）"
+              onClick={() => zoomTo(1)}
+            >
+              1:1
+            </Button>
+            <DialogClose asChild>
+              <Button type="button" variant="ghost" size="icon-sm" title="关闭" aria-label="关闭">
+                <X className="size-4" />
+              </Button>
+            </DialogClose>
+          </div>
+        </div>
+        {shownSrc.current && (
+          <div
+            ref={setStageNode}
+            className="h-full w-full overflow-auto select-none"
+            onPointerDown={onStagePointerDown}
+            onClick={(event) => {
+              if (didDragRef.current) {
+                didDragRef.current = false
+                return
+              }
+              if (!(event.target instanceof HTMLImageElement)) props.onClose()
+            }}
+          >
+            <div className="flex min-h-full min-w-full w-max p-6">
+              <img
+                ref={imgRef}
+                src={shownSrc.current}
+                alt=""
+                draggable={false}
+                className={cn(
+                  'm-auto max-w-none rounded-md object-contain',
+                  size ? '' : 'invisible',
+                  pannable ? 'cursor-pointer' : zoomedIn ? 'cursor-zoom-out' : 'cursor-zoom-in'
+                )}
+                style={{
+                  width: size ? size.w * scale : undefined,
+                  height: size ? size.h * scale : undefined,
+                  imageRendering: scale >= 4 ? 'pixelated' : undefined
+                }}
+                onLoad={(event) =>
+                  setSize({ w: event.currentTarget.naturalWidth, h: event.currentTarget.naturalHeight })
+                }
+                onDoubleClick={(event) => {
+                  event.stopPropagation()
+                  if (zoomedIn) setZoom(null)
+                  else zoomTo(fit < 1 ? 1 : 2, { x: event.clientX, y: event.clientY })
+                }}
+              />
+            </div>
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
   )
 }
 
