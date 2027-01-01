@@ -320,20 +320,34 @@ export function bindFullscreenWheel(host: HTMLElement, term: Terminal): () => vo
     pending = null
     emit('move', { col: 1, row: 1 }, false, false)
   }
+  const screenEl = host.querySelector<HTMLElement>('.xterm-screen')
+  const onScreenMouseMove = (ev: MouseEvent) => {
+    // xterm 的 Linkifier 绑在 .xterm-screen 上，到这里下划线已更新完毕；
+    // 拦住冒泡，避免再传到 .xterm 的 bindMouse() 发出 SGR 报告而触发 onUserInput 清掉选区。
+    if (!owns() || ev.shiftKey) return
+    ev.stopPropagation()
+  }
   let lastMove: { x: number; y: number } | null = null
   const onMouseMove = (ev: MouseEvent) => {
     lastMove = { x: ev.clientX, y: ev.clientY }
-    // 按住 Ctrl/Cmd 时留给 xterm 的链接悬停，否则下划线出不来。
-    if (linkPointer >= 0 || ev.shiftKey || ev.ctrlKey || ev.metaKey || !owns()) return
+    if (!owns()) return
+    if (linkPointer >= 0 || ev.shiftKey) return
+    if (term.hasSelection()) {
+      ev.preventDefault()
+      ev.stopPropagation()
+      return
+    }
+    // 按住 Ctrl/Cmd 且鼠标在 .xterm-screen 内时留给 xterm 的链接悬停，否则下划线出不来。
+    if ((ev.ctrlKey || ev.metaKey) && screenEl && ev.target instanceof Node && screenEl.contains(ev.target)) {
+      return
+    }
     ev.preventDefault()
     ev.stopPropagation()
   }
   const replayHover = () => {
-    if (!lastMove || !owns()) return
-    const screen = host.querySelector('.xterm-screen')
-    if (!(screen instanceof HTMLElement)) return
-    screen.dispatchEvent(new MouseEvent('mousemove', {
-      bubbles: true,
+    if (!lastMove || !host.isConnected || !owns() || term.hasSelection() || !screenEl) return
+    screenEl.dispatchEvent(new MouseEvent('mousemove', {
+      bubbles: false,
       cancelable: true,
       clientX: lastMove.x,
       clientY: lastMove.y,
@@ -370,6 +384,7 @@ export function bindFullscreenWheel(host: HTMLElement, term: Terminal): () => vo
   host.addEventListener('pointermove', onHover, true)
   host.addEventListener('pointerleave', onLeave, true)
   host.addEventListener('mousemove', onMouseMove, true)
+  screenEl?.addEventListener('mousemove', onScreenMouseMove)
   window.addEventListener('keydown', onModifier)
 
   const handBack = () => {
@@ -436,6 +451,7 @@ export function bindFullscreenWheel(host: HTMLElement, term: Terminal): () => vo
     host.removeEventListener('pointermove', onHover, true)
     host.removeEventListener('pointerleave', onLeave, true)
     host.removeEventListener('mousemove', onMouseMove, true)
+    screenEl?.removeEventListener('mousemove', onScreenMouseMove)
     window.removeEventListener('keydown', onModifier)
     if (frame) cancelAnimationFrame(frame)
     frame = 0
