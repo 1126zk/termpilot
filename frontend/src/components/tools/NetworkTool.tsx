@@ -35,6 +35,11 @@ function formatSampleRetrans(report: NetworkReport | null, compact = false): str
   return compact ? `${counts}（${pct.toFixed(1)}%）` : `${counts} 段（${pct.toFixed(1)}%）`
 }
 
+function formatSampleRetransReason(report: NetworkReport): string {
+  const pct = (report.sampleRetrans * 100) / report.sampleSegments
+  return `${pct.toFixed(1)}%，${report.sampleRetrans}/${report.sampleSegments} 段`
+}
+
 function formatTotalRetrans(report: NetworkReport | null): string {
   if (!report || !report.tcpAvailable || report.totalSegments === 0) return ''
   const pct = (report.totalRetrans * 100) / report.totalSegments
@@ -61,7 +66,48 @@ function formatTime(at: number): string {
 }
 
 type Tone = 'good' | 'warn' | 'bad' | 'unknown'
+type MetricTone = 'normal' | 'warn' | 'bad'
+type MetricTones = {
+  timeout: MetricTone
+  median: MetricTone
+  p95: MetricTone
+  jitter: MetricTone
+  retrans: MetricTone
+}
 type Assessment = { label: string; reason: string; tone: Tone }
+
+function metricTones(report: NetworkReport): MetricTones {
+  const failRate = report.probesSent > 0 ? report.probesFailed / report.probesSent : 0
+  const timeout: MetricTone =
+    report.probesFailed >= 2 || failRate >= 0.1 ? 'bad' : report.probesFailed > 0 ? 'warn' : 'normal'
+
+  const median: MetricTone =
+    report.latencyMs < 0 ? 'normal' : report.latencyMs >= 250 ? 'bad' : report.latencyMs >= 120 ? 'warn' : 'normal'
+
+  const p95Val = report.latencyP95Ms >= 0 ? report.latencyP95Ms : report.latencyMs
+  const p95: MetricTone = p95Val < 0 ? 'normal' : p95Val >= 450 ? 'bad' : p95Val >= 250 ? 'warn' : 'normal'
+
+  const tailSpread = report.latencyMinMs >= 0 ? Math.max(0, p95Val - report.latencyMinMs) : 0
+  const jitter: MetricTone =
+    report.jitterMs >= 60 || tailSpread >= 200
+      ? 'bad'
+      : report.jitterMs >= 20 || tailSpread >= 80
+        ? 'warn'
+        : 'normal'
+
+  let retrans: MetricTone = 'normal'
+  if (report.tcpAvailable && report.sampleSegments > 0) {
+    const retransRate = report.sampleRetrans / report.sampleSegments
+    const severeRetrans = report.sampleSegments >= 20 && report.sampleRetrans >= 3 && retransRate >= 0.05
+    const cautionRetrans =
+      (report.sampleSegments >= 20 && report.sampleRetrans >= 2 && retransRate >= 0.015) ||
+      (report.sampleSegments < 20 && report.sampleRetrans >= 3)
+    if (severeRetrans) retrans = 'bad'
+    else if (cautionRetrans) retrans = 'warn'
+  }
+
+  return { timeout, median, p95, jitter, retrans }
+}
 
 function assess(report: NetworkReport | null): Assessment {
   if (!report || (report.samples === 0 && report.probesFailed === 0)) {
@@ -71,41 +117,43 @@ function assess(report: NetworkReport | null): Assessment {
     return { label: '卡', reason: `探测全部超时（${formatTimeouts(report)}）`, tone: 'bad' }
   }
 
+  const tones = metricTones(report)
   const severe: string[] = []
   const caution: string[] = []
 
-  const failRate = report.probesSent > 0 ? report.probesFailed / report.probesSent : 0
-  if (report.probesFailed >= 2 || failRate >= 0.1) {
+  if (tones.timeout === 'bad') {
     severe.push(`探测超时（${formatTimeouts(report)}）`)
-  } else if (report.probesFailed > 0) {
+  } else if (tones.timeout === 'warn') {
     caution.push(`出现 ${report.probesFailed} 次探测超时`)
   }
 
-  const p95 = report.latencyP95Ms >= 0 ? report.latencyP95Ms : report.latencyMs
-  if (report.latencyMs >= 250 || p95 >= 450) {
-    severe.push(`延迟高（中位 ${formatMs(report.latencyMs)}，P95 ${formatMs(p95)}）`)
-  } else if (report.latencyMs >= 120 || p95 >= 250) {
-    caution.push(`延迟偏高（中位 ${formatMs(report.latencyMs)}，P95 ${formatMs(p95)}）`)
+  const med = formatMs(report.latencyMs)
+  const p95Val = report.latencyP95Ms >= 0 ? report.latencyP95Ms : report.latencyMs
+  const p95Str = formatMs(p95Val)
+  if (tones.median === 'bad' && tones.p95 === 'bad') {
+    severe.push(`延迟高（中位 ${med}，P95 ${p95Str}）`)
+  } else if (tones.median === 'bad') {
+    severe.push(`基础延迟高（中位 ${med}，P95 ${p95Str}）`)
+  } else if (tones.p95 === 'bad') {
+    severe.push(`偶发高延迟（P95 ${p95Str}，中位 ${med}）`)
+  } else if (tones.median === 'warn' && tones.p95 === 'warn') {
+    caution.push(`延迟偏高（中位 ${med}，P95 ${p95Str}）`)
+  } else if (tones.median === 'warn') {
+    caution.push(`基础延迟偏高（中位 ${med}，P95 ${p95Str}）`)
+  } else if (tones.p95 === 'warn') {
+    caution.push(`偶发延迟偏高（P95 ${p95Str}，中位 ${med}）`)
   }
 
-  const tailSpread = report.latencyMinMs >= 0 ? Math.max(0, p95 - report.latencyMinMs) : 0
-  if (report.jitterMs >= 60 || tailSpread >= 200) {
+  if (tones.jitter === 'bad') {
     severe.push(`延迟波动大（抖动 ${formatMs(report.jitterMs)}）`)
-  } else if (report.jitterMs >= 20 || tailSpread >= 80) {
+  } else if (tones.jitter === 'warn') {
     caution.push(`延迟有波动（抖动 ${formatMs(report.jitterMs)}）`)
   }
 
-  if (report.tcpAvailable && report.sampleSegments > 0) {
-    const retransRate = report.sampleRetrans / report.sampleSegments
-    const severeRetrans = report.sampleSegments >= 20 && report.sampleRetrans >= 3 && retransRate >= 0.05
-    const cautionRetrans =
-      (report.sampleSegments >= 20 && report.sampleRetrans >= 2 && retransRate >= 0.015) ||
-      (report.sampleSegments < 20 && report.sampleRetrans >= 3)
-    if (severeRetrans) {
-      severe.push(`下行重传严重（${formatSampleRetrans(report)}）`)
-    } else if (cautionRetrans) {
-      caution.push(`下行出现重传（${formatSampleRetrans(report)}）`)
-    }
+  if (tones.retrans === 'bad') {
+    severe.push(`下行重传严重（${formatSampleRetransReason(report)}）`)
+  } else if (tones.retrans === 'warn') {
+    caution.push(`下行出现重传（${formatSampleRetransReason(report)}）`)
   }
 
   if (severe.length > 0) {
@@ -116,9 +164,15 @@ function assess(report: NetworkReport | null): Assessment {
   }
   return {
     label: '不卡',
-    reason: `中位延迟 ${formatMs(report.latencyMs)}，波动小，无超时`,
+    reason: `中位延迟 ${med}，波动小，无超时`,
     tone: 'good'
   }
+}
+
+const metricToneClass: Record<MetricTone, string> = {
+  normal: '',
+  warn: 'font-medium text-amber-500',
+  bad: 'font-medium text-destructive'
 }
 
 const toneText: Record<Tone, string> = {
@@ -300,23 +354,25 @@ export function NetworkTool() {
             <tbody>
               {history.map((item) => {
                 const result = assess(item)
+                const tones = metricTones(item)
                 const retransTip = retransHelp(item)
                 return (
                   <tr key={item.at} className="border-b last:border-0 hover:bg-muted/30">
                     <td className="px-2 py-2 whitespace-nowrap tabular-nums">{formatTime(item.at)}</td>
-                    <td className="px-2 py-2 whitespace-nowrap tabular-nums">{formatMs(item.latencyMs)}</td>
-                    <td className="px-2 py-2 whitespace-nowrap tabular-nums">{formatMs(item.latencyP95Ms)}</td>
+                    <td className={cn('px-2 py-2 whitespace-nowrap tabular-nums', metricToneClass[tones.median])}>
+                      {formatMs(item.latencyMs)}
+                    </td>
+                    <td className={cn('px-2 py-2 whitespace-nowrap tabular-nums', metricToneClass[tones.p95])}>
+                      {formatMs(item.latencyP95Ms)}
+                    </td>
                     <td className="px-2 py-2 whitespace-nowrap tabular-nums">{formatRange(item)}</td>
-                    <td className="px-2 py-2 whitespace-nowrap tabular-nums">{formatMs(item.jitterMs)}</td>
-                    <td
-                      className={cn(
-                        'px-2 py-2 whitespace-nowrap tabular-nums',
-                        item.probesFailed > 0 && 'font-medium text-destructive'
-                      )}
-                    >
+                    <td className={cn('px-2 py-2 whitespace-nowrap tabular-nums', metricToneClass[tones.jitter])}>
+                      {formatMs(item.jitterMs)}
+                    </td>
+                    <td className={cn('px-2 py-2 whitespace-nowrap tabular-nums', metricToneClass[tones.timeout])}>
                       {formatTimeouts(item)}
                     </td>
-                    <td className="px-2 py-2 whitespace-nowrap tabular-nums">
+                    <td className={cn('px-2 py-2 whitespace-nowrap tabular-nums', metricToneClass[tones.retrans])}>
                       {retransTip ? (
                         <Tooltip>
                           <TooltipTrigger asChild>
